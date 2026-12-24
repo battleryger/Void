@@ -144,30 +144,57 @@ namespace VoidApp
         static string Q(string s) { return "'" + s.Replace("'", "''").Replace("\u2018", "\u2018\u2018").Replace("\u2019", "\u2019\u2019") + "'"; }
 
         const string QosKey = @"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\Tcpip\QoS";
-        // Windows ignores per-app upload limits and priority on home networks until this is set. It is read when the PC starts.
-        static bool HomeQosOn() { try { object v = Microsoft.Win32.Registry.GetValue(QosKey, "Do not use NLA", null); return v != null && v.ToString() == "1"; } catch { return false; } }
-        public static bool NeedsRestart;
 
-        // mode: "", High, Limit, Block. Replaces whatever Void set for this app before.
+        // Puts an upload cap (kbps, 0 for none) or a high-priority mark on one running process. The returned handle keeps it adjustable.
+        public static bool SetJob(Proc p, ref IntPtr job, int kbps, bool high)
+        {
+            bool fresh = job == IntPtr.Zero;
+            if (fresh) { if (kbps == 0 && !high) return true; job = Native.CreateJobObjectW(IntPtr.Zero, null); if (job == IntPtr.Zero) return false; }
+            var r = new Native.NetRate(); if (kbps > 0) { r.Flags = 1 | 2; r.MaxBytesPerSecond = (ulong)kbps * 125; } if (high) { r.Flags = 1 | 4; r.Dscp = 46; }
+            bool ok = Native.SetInformationJobObject(job, 32, ref r, Marshal.SizeOf(typeof(Native.NetRate)));
+            if (ok && fresh)
+            {
+                ok = false; IntPtr h;
+                try { h = Open(p, Native.SET_QUOTA | Native.TERMINATE | Native.QUERY); } catch (Win32Exception) { h = IntPtr.Zero; }
+                if (h != IntPtr.Zero) { ok = !Critical(h) && Native.AssignProcessToJobObject(job, h); Native.CloseHandle(h); }
+            }
+            if (!ok && fresh) { Native.CloseHandle(job); job = IntPtr.Zero; }
+            return ok;
+        }
+
+        static bool FirewallOff()
+        {
+            foreach (string n in new[] { "StandardProfile", "PublicProfile", "DomainProfile" })
+                try { object v = Microsoft.Win32.Registry.GetValue(@"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\" + n, "EnableFirewall", 1); if (v == null || v.ToString() != "0") return false; } catch { return false; }
+            return true;
+        }
+
+        // The part of internet settings that lives in Windows and lasts while Void is closed. mode: "", High, Limit, Block.
+        // Upload limits and priority are also placed on the running app by Rules, so on PCs without Windows' QoS component they
+        // still work whenever Void is open. Lasts reports which of the two you got.
+        public static bool Lasts;
         public static string SetNet(string exe, string path, string mode, int upKbps)
         {
-            string qos = Q("Void " + exe), fw = Q("Void block " + exe);
-            var c = new StringBuilder("$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';try{");
-            c.Append("Get-NetQosPolicy -ErrorAction SilentlyContinue|Where-Object{$_.Name -eq " + qos + "}|Remove-NetQosPolicy -Confirm:$false;");
-            c.Append("Get-NetFirewallRule -DisplayName " + fw + " -ErrorAction SilentlyContinue|Where-Object{$_.DisplayName -eq " + fw + "}|Remove-NetFirewallRule;");
-            if (mode == "High") c.Append("New-NetQosPolicy -Name " + qos + " -AppPathNameMatchCondition " + Q(exe) + " -NetworkProfile All -DSCPAction 46|Out-Null;");
-            if (mode == "Limit") c.Append("New-NetQosPolicy -Name " + qos + " -AppPathNameMatchCondition " + Q(exe) + " -NetworkProfile All -ThrottleRateActionBitsPerSecond " + (Math.Max(8, upKbps) * 1000L) + "|Out-Null;");
+            string fw = "\"Void block " + exe + "\""; Lasts = true;
+            Run("netsh.exe", "advfirewall firewall delete rule name=" + fw); // fails harmlessly when there is no rule
             if (mode == "Block")
             {
                 if (path == null) return "Void can't find where " + exe + " is installed, so it can't block it.";
-                foreach (string d in new[] { "Outbound", "Inbound" }) c.Append("New-NetFirewallRule -DisplayName " + fw + " -Direction " + d + " -Action Block -Program " + Q(path) + "|Out-Null;");
+                if (FirewallOff()) return "Windows Firewall is turned off, so nothing can be blocked.";
+                foreach (string d in new[] { "out", "in" }) { string e = Run("netsh.exe", "advfirewall firewall add rule name=" + fw + " dir=" + d + " action=block program=\"" + path + "\" enable=yes profile=any"); if (e != null) return e; }
+                if (Run("netsh.exe", "advfirewall firewall show rule name=" + fw) != null) return "Windows Firewall did not keep the block.";
             }
-            // Look again, so a setting Windows quietly dropped is never reported as saved.
-            if (mode == "High" || mode == "Limit") c.Append("if(-not(Get-NetQosPolicy -ErrorAction SilentlyContinue|Where-Object{$_.Name -eq " + qos + "})){throw 'Windows did not keep the setting.'};");
-            if (mode == "Block") c.Append("if(@(Get-NetFirewallRule -DisplayName " + fw + "|Where-Object{$_.Enabled -eq 'True'}).Count -lt 2){throw 'Windows Firewall did not keep the block.'};if(@(Get-NetFirewallProfile|Where-Object{$_.Enabled -eq 'False'}).Count -eq 3){throw 'Windows Firewall is turned off, so nothing can be blocked.'};");
-            if ((mode == "High" || mode == "Limit") && !HomeQosOn()) { Microsoft.Win32.Registry.SetValue(QosKey, "Do not use NLA", "1", Microsoft.Win32.RegistryValueKind.String); NeedsRestart = true; }
+            string qos = Q("Void " + exe); var c = new StringBuilder("$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';try{");
+            c.Append("Get-NetQosPolicy -ErrorAction SilentlyContinue|Where-Object{$_.Name -eq " + qos + "}|Remove-NetQosPolicy -Confirm:$false;");
+            if (mode == "High") c.Append("New-NetQosPolicy -Name " + qos + " -AppPathNameMatchCondition " + Q(exe) + " -NetworkProfile All -DSCPAction 46|Out-Null;");
+            if (mode == "Limit") c.Append("New-NetQosPolicy -Name " + qos + " -AppPathNameMatchCondition " + Q(exe) + " -NetworkProfile All -ThrottleRateActionBitsPerSecond " + (Math.Max(8, upKbps) * 1000L) + "|Out-Null;");
+            bool wants = mode == "High" || mode == "Limit";
+            if (wants) c.Append("if(-not(Get-NetQosPolicy|Where-Object{$_.Name -eq " + qos + "})){throw 'Windows did not keep the setting.'};");
             c.Append("}catch{[Console]::Error.WriteLine($_.Exception.Message);exit 1}");
-            return Run("WindowsPowerShell\\v1.0\\powershell.exe", "-NoProfile -NonInteractive -Command \"" + c.ToString().Replace("\"", "\\\"") + "\"");
+            string q = Run("WindowsPowerShell\\v1.0\\powershell.exe", "-NoProfile -NonInteractive -Command \"" + c + "\"");
+            if (wants && q != null) { Lasts = false; Program.Log(new Exception("No lasting QoS policy: " + q)); }
+            if (wants && q == null) try { Microsoft.Win32.Registry.SetValue(QosKey, "Do not use NLA", "1", Microsoft.Win32.RegistryValueKind.String); } catch { }
+            return null;
         }
     }
 }

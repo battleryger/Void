@@ -28,6 +28,7 @@ namespace VoidApp
             if (a.Length > 0 && a[0] == "guard") { while (true) { if (Process.GetProcessesByName("Phoenix").Length == 0) Process.Start(new ProcessStartInfo(Path.Combine(dir, "Phoenix.exe"), "idle") { UseShellExecute = false }); Thread.Sleep(50); } }
             if (a.Length > 0 && a[0] == "idle") { Thread.Sleep(600000); return 0; }
             if (a.Length > 0 && a[0] == "uploop") { while (true) { Upload(40000000); Thread.Sleep(50); } }
+            if (a.Length > 0 && a[0] == "uplate") { return Upload(int.Parse(a[1])); }
             if (a.Length > 0 && a[0] == "up") return Upload(int.Parse(a[1]));
             try { Run(); } catch (Exception e) { Check("test run finished", false, e.ToString()); }
             File.WriteAllLines(Path.Combine(dir, "results.txt"), lines.ToArray()); return failed;
@@ -43,10 +44,11 @@ namespace VoidApp
             }
             catch (Exception e) { Console.WriteLine("-1 " + e.Message); return 1; }
         }
-        static int Speed(int bytes)
+        static int Speed(int bytes) { return Speed("up", bytes); }
+        static int Speed(string how, int bytes)
         {
             string p = Path.Combine(dir, "NetKid.exe"); if (!File.Exists(p)) File.Copy(Process.GetCurrentProcess().MainModule.FileName, p);
-            using (Process k = Process.Start(new ProcessStartInfo(p, "up " + bytes) { UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true })) { string o = k.StandardOutput.ReadToEnd().Trim(); k.WaitForExit(); Info("NetKid says " + o); return int.Parse(o.Split(' ')[0]); }
+            using (Process k = Process.Start(new ProcessStartInfo(p, how + " " + bytes) { UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true })) { string o = k.StandardOutput.ReadToEnd().Trim(); k.WaitForExit(); Info("NetKid says " + o); return int.Parse(o.Split(' ')[0]); }
         }
 
         static void Run()
@@ -79,8 +81,22 @@ namespace VoidApp
             sam.Start(); Thread.Sleep(3000); int free = Speed(20000000); double seen = 0; int looks = 0; bool on = false; Process nk = Kid("NetKid.exe", "uploop"); Snapshot prev = null;
             for (int i = 0; i < 100; i++) { Thread.Sleep(200); Snapshot q = sam.Last; if (q == null || q == prev) continue; prev = q; on = q.NetPerApp; AppGroup n = q.Apps.Find(x => x.Name == "NetKid.exe"); if (n != null) { looks++; seen = Math.Max(seen, n.Up); } } nk.Kill();
             Check("per-app internet use is measured", seen > 100000, Fmt.Rate(seen) + ", tracking on: " + on + ", readings with the app open: " + looks); string kid = Path.Combine(dir, "NetKid.exe");
-            err = Actions.SetNet("NetKid.exe", kid, "Limit", 2000); Check("upload limit is accepted and kept", err == null, err ?? "ok"); Thread.Sleep(3000); int slow = Speed(1500000); bool works = slow > 0 && slow < 3500; Info("upload limit without a restart: " + (works ? "WORKS" : "NOT YET") + ", free " + free + " Kbps, limited to 2000 gave " + slow + " Kbps");
-            err = Actions.SetNet("NetKid.exe", kid, "High", 0); Check("high priority is accepted and kept", err == null, err ?? "ok");
+            // Limits placed on the program itself, with no Windows QoS policy present.
+            sam.Rules = rules; rules.Watch();
+            // The app times its own upload, starting the moment it opens.
+            foreach (int cap in new[] { 1000, 3000, 8000, 2000, 5000, 1000, 3000, 8000, 2000, 5000 })
+            {
+                rules.Set(new AppRule { Exe = "NetKid.exe", Title = "NetKid", Net = "Limit", UpKbps = cap }); double total = 0; bool go = true; var w = new Thread(() => { Snapshot last = null; while (go) { Snapshot q = sam.Last; if (q != null && q != last) { last = q; AppGroup n = q.Apps.Find(x => x.Name == "NetKid.exe"); if (n != null) total += n.Up; } Thread.Sleep(50); } }); w.Start();
+                int bytes = cap * 125 * 6; int own = Speed("uplate", bytes); Thread.Sleep(1200); go = false; w.Join(); Info("cap " + cap + ": app timed itself at " + own + " Kbps; it sent " + bytes / 1000 + " KB and Void counted " + (total / 1000).ToString("0") + " KB"); Check("upload limit of " + cap + " Kbps without Windows QoS", own > cap * 0.7 && own < cap * 1.25, "app measured " + own + " Kbps");
+            }
+            Process me = Process.GetCurrentProcess(); sam.Rules = null; sam.Idle = true; Thread.Sleep(3000); Info("cost of watching for limited apps: " + (Cpu(me, 5000) / 50).ToString("0.0") + "% of one core"); sam.Idle = false; sam.Rules = rules; Thread.Sleep(1500);
+            rules.Set(new AppRule { Exe = "NetKid.exe", Title = "NetKid", Net = "High" }); Process hk = Kid("NetKid.exe", "idle"); Thread.Sleep(3000); Snapshot hs = sam.Last; AppGroup ha = hs.Apps.Find(x => x.Name == "NetKid.exe"); Check("priority without Windows QoS", ha != null && !rules.NetRefused(ha), ha == null ? "app not seen" : "ok"); hk.Kill(); hk.WaitForExit();
+            // Reset while the app is open and limited.
+            rules.Set(new AppRule { Exe = "NetKid.exe", Title = "NetKid", Net = "Limit", UpKbps = 1000 }); Process lk = Kid("NetKid.exe", "uploop"); Thread.Sleep(5000); double open = 0, held = sam.Last.Apps.Find(x => x.Name == "NetKid.exe").Up * 8 / 1000; rules.Set(new AppRule { Exe = "NetKid.exe", Title = "NetKid" }); Snapshot prev2 = null;
+            for (int i = 0; i < 60; i++) { Thread.Sleep(200); Snapshot q = sam.Last; if (q == prev2) continue; prev2 = q; AppGroup n = q.Apps.Find(x => x.Name == "NetKid.exe"); if (n != null) open = Math.Max(open, n.Up * 8 / 1000); }
+            Check("reset lifts it from a running app", held < 2500 && open > 4000, held.ToString("0") + " Kbps before, " + open.ToString("0") + " after"); lk.Kill(); lk.WaitForExit(); sam.Rules = null; rules.Release();
+            err = Actions.SetNet("NetKid.exe", kid, "Limit", 2000); Check("lasting upload limit where Windows supports it", err == null && Actions.Lasts, err ?? "ok"); Thread.Sleep(3000); int slow = Speed(1500000); bool works = slow > 0 && slow < 3500; Info("upload limit without a restart: " + (works ? "WORKS" : "NOT YET") + ", free " + free + " Kbps, limited to 2000 gave " + slow + " Kbps");
+            err = Actions.SetNet("NetKid.exe", kid, "High", 0); Check("lasting high priority where Windows supports it", err == null && Actions.Lasts, err ?? "ok");
             err = Actions.SetNet("NetKid.exe", kid, "Block", 0); Thread.Sleep(1500); int blocked = Speed(200000); Check("block cuts the app off", err == null && blocked < 0, err ?? "result " + blocked);
             err = Actions.SetNet("NetKid.exe", kid, "", 0); Thread.Sleep(1500); int back = Speed(5000000); Check("internet reset gives it back", err == null && back > 3500, err ?? back + " Kbps"); sam.Stop();
 

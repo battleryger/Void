@@ -1,7 +1,4 @@
-- Shift+F7 opens and closes Void. Choose your own shortcut in Settings.
-- Fixed End app, Freeze and CPU priority, which did nothing in 1.1.0.
-- End app now checks that the app really closed, and says so if something reopened it.
-- RAM limits show whether they are holding. Internet limits work on home networks.
-- Reset buttons for each app's RAM and internet.
-- The black hole's disk flows, and the Internet view stays steady.
-- Uses almost no CPU while hidden.
+- Fixed the "Invalid class" error when limiting an app's upload or giving it priority. This now works on PCs without Windows' QoS component, and needs no restart.
+- If the app is already open when you save a limit, reopen it so all its connections follow.
+- The app panel shows how fast a limited app is really uploading.
+- Blocking an app's internet is faster and more reliable.

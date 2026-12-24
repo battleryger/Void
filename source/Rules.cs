@@ -52,7 +52,7 @@ namespace VoidApp
     class Rules
     {
         readonly Config cfg;
-        class Done { public bool Bad; public long Min = -1, Max = -1; public string Cpu; }
+        class Done { public bool Bad, NetBad, High; public int Kbps; public IntPtr Job; public DateTime Born; public long Min = -1, Max = -1; public string Cpu; }
         readonly Dictionary<long, Done> done = new Dictionary<long, Done>();
         public Rules(Config c) { cfg = c; }
         public AppRule Find(string exe)
@@ -79,6 +79,54 @@ namespace VoidApp
             return floor + (sum > 0 ? (long)(free * ((double)ws / sum)) : free / Math.Max(1, n));
         }
 
+        // An upload limit only covers connections opened after it is placed, so limited apps are caught within a fraction of a second of starting.
+        // Processes they start inherit it. Does nothing unless such a limit is saved.
+        volatile bool stop;
+        public void Watch()
+        {
+            var t = new System.Threading.Thread(() =>
+            {
+                var known = new HashSet<int>(); var ids = new int[4096]; string sig = "";
+                while (!stop)
+                {
+                    var want = new Dictionary<string, AppRule>(StringComparer.OrdinalIgnoreCase); string now = "";
+                    lock (cfg) foreach (AppRule r in cfg.Rules) if ((r.Net == "Limit" || r.Net == "High") && !Actions.IsProtected(r.Exe)) { want[r.Exe] = r; now += r.Exe + "|"; }
+                    if (now != sig) { sig = now; known.Clear(); }
+                    if (want.Count == 0) { System.Threading.Thread.Sleep(500); continue; }
+                    int used; // Listing IDs is nearly free; only processes that are new since last time are looked at.
+                    if (Native.K32EnumProcesses(ids, ids.Length * 4, out used))
+                    {
+                        if (used == ids.Length * 4) { ids = new int[ids.Length * 2]; continue; }
+                        var seen = new HashSet<int>(); for (int i = 0; i < used / 4; i++) { seen.Add(ids[i]); if (ids[i] > 4 && !known.Contains(ids[i])) try { Catch(ids[i], want); } catch (Exception e) { Program.Log(e); } }
+                        known = seen;
+                    }
+                    System.Threading.Thread.Sleep(20);
+                }
+            });
+            t.IsBackground = true; t.Name = "limit watch"; t.Priority = System.Threading.ThreadPriority.AboveNormal; t.Start();
+        }
+        void Catch(int pid, Dictionary<string, AppRule> want)
+        {
+            IntPtr h = Native.OpenProcess(Native.QUERY_LTD, false, pid); if (h == IntPtr.Zero) return; var p = new Proc(); p.Pid = pid; AppRule r;
+            try
+            {
+                var sb = new System.Text.StringBuilder(1024); int len = sb.Capacity; if (!Native.QueryFullProcessImageNameW(h, 0, sb, ref len)) return;
+                p.Name = System.IO.Path.GetFileName(sb.ToString()); long e, k, u; if (!want.TryGetValue(p.Name, out r) || !Native.GetProcessTimes(h, out p.Create, out e, out k, out u)) return;
+            }
+            finally { Native.CloseHandle(h); }
+            lock (done)
+            {
+                if (stop || done.ContainsKey(Key(p))) return;
+                var d = new Done(); d.Cpu = "Normal"; d.Min = d.Max = 0; d.Kbps = r.Net == "Limit" ? r.UpKbps : 0; d.High = r.Net == "High"; d.NetBad = !Actions.SetJob(p, ref d.Job, d.Kbps, d.High); d.Born = DateTime.UtcNow; done[Key(p)] = d;
+            }
+        }
+        // On exit, lift the limits that only Void maintains, so nothing is left stuck on an app.
+        public void Release()
+        {
+            stop = true;
+            lock (done) foreach (Done d in done.Values) if (d.Job != IntPtr.Zero) { Actions.SetJob(null, ref d.Job, 0, false); Native.CloseHandle(d.Job); d.Job = IntPtr.Zero; }
+        }
+        public bool NetRefused(AppGroup g) { lock (done) foreach (Proc p in g.Procs) { Done d; if (done.TryGetValue(Key(p), out d) && d.NetBad) return true; } return false; }
         public bool Refused(AppGroup g) { lock (done) foreach (Proc p in g.Procs) { Done d; if (done.TryGetValue(Key(p), out d) && d.Bad) return true; } return false; }
         public string Enforce(Snapshot s) { lock (done) return EnforceCore(s); }
         string EnforceCore(Snapshot s)
@@ -107,11 +155,17 @@ namespace VoidApp
                     }
                     if (d.Cpu != cpu) { cpuDue = true; d.Cpu = cpu; }
                 }
+                int kbps = r != null && r.Net == "Limit" ? r.UpKbps : 0; bool high = r != null && r.Net == "High";
+                foreach (Proc p in g.Procs)
+                {
+                    Done d = done[Key(p)]; if (d.Kbps == kbps && d.High == high) continue; d.Kbps = kbps; d.High = high;
+                    d.NetBad = !Actions.SetJob(p, ref d.Job, kbps, high); if (d.NetBad) problem = g.Title + ": Windows refused the internet setting for part of it. Restart " + g.Title + " and it should apply.";
+                }
                 if (cpuDue) { string e = Actions.SetCpu(g, cpu); if (e != null) problem = e; }
-                if (r == null) foreach (Proc p in g.Procs) done.Remove(Key(p));
+                if (r == null) foreach (Proc p in g.Procs) if (done[Key(p)].Job == IntPtr.Zero) done.Remove(Key(p));
             }
-            var dead = new List<long>(); foreach (long k in done.Keys) if (!live.Contains(k)) dead.Add(k);
-            foreach (long k in dead) done.Remove(k);
+            var dead = new List<long>(); foreach (long k in done.Keys) if (!live.Contains(k) && (DateTime.UtcNow - done[k].Born).TotalSeconds > 6) dead.Add(k);
+            foreach (long k in dead) { if (done[k].Job != IntPtr.Zero) Native.CloseHandle(done[k].Job); done.Remove(k); }
             return problem;
         }
         static bool Moved(long a, long b) { return a != b && (a == 0 || b == 0 || Math.Abs(a - b) > Math.Max(a / 10, 4L << 20)); }
