@@ -27,6 +27,7 @@ namespace VoidApp
             if (a.Length > 0 && a[0] == "hog") { var l = new List<byte[]>(); try { while (true) { var m = new Native.MemStatus(); m.Length = 64; Native.GlobalMemoryStatusEx(ref m); if (l.Count > 0 && m.AvailPage < 3UL << 30) break; var b = new byte[256 << 20]; for (int i = 0; i < b.Length; i += 4096) b[i] = 1; l.Add(b); } } catch (OutOfMemoryException) { } while (true) { foreach (var b in l) for (int i = 0; i < b.Length; i += 4096) b[i]++; } }
             if (a.Length > 0 && a[0] == "guard") { while (true) { if (Process.GetProcessesByName("Phoenix").Length == 0) Process.Start(new ProcessStartInfo(Path.Combine(dir, "Phoenix.exe"), "idle") { UseShellExecute = false }); Thread.Sleep(50); } }
             if (a.Length > 0 && a[0] == "idle") { Thread.Sleep(600000); return 0; }
+            if (a.Length > 0 && a[0] == "uploop") { while (true) { Upload(40000000); Thread.Sleep(50); } }
             if (a.Length > 0 && a[0] == "up") return Upload(int.Parse(a[1]));
             try { Run(); } catch (Exception e) { Check("test run finished", false, e.ToString()); }
             File.WriteAllLines(Path.Combine(dir, "results.txt"), lines.ToArray()); return failed;
@@ -75,8 +76,9 @@ namespace VoidApp
             Process ph = Kid("Phoenix.exe", "idle"), gd = Kid("Guard.exe", "guard"); Thread.Sleep(1000); err = Actions.End(Find(sam, "Phoenix.exe")); Check("End app notices a relaunch", err != null && err.Contains("opened it again"), err ?? "claimed success"); gd.Kill(); Thread.Sleep(200); foreach (Process p in Process.GetProcessesByName("Phoenix")) p.Kill();
 
             // ---- internet
-            sam.Start(); Thread.Sleep(3000); int free = Speed(20000000); double seen = 0; Process nk = Kid("NetKid.exe", "up 900000000"); for (int i = 0; i < 60 && !nk.HasExited && seen < 100000; i++) { Thread.Sleep(200); Snapshot s = sam.Last; AppGroup n = s == null ? null : s.Apps.Find(x => x.Name == "NetKid.exe"); if (n != null) seen = Math.Max(seen, n.Up); } if (!nk.HasExited) nk.Kill();
-            Check("per-app internet use is measured", seen > 100000, Fmt.Rate(seen)); string kid = Path.Combine(dir, "NetKid.exe");
+            sam.Start(); Thread.Sleep(3000); int free = Speed(20000000); double seen = 0; int looks = 0; bool on = false; Process nk = Kid("NetKid.exe", "uploop"); Snapshot prev = null;
+            for (int i = 0; i < 100; i++) { Thread.Sleep(200); Snapshot q = sam.Last; if (q == null || q == prev) continue; prev = q; on = q.NetPerApp; AppGroup n = q.Apps.Find(x => x.Name == "NetKid.exe"); if (n != null) { looks++; seen = Math.Max(seen, n.Up); } } nk.Kill();
+            Check("per-app internet use is measured", seen > 100000, Fmt.Rate(seen) + ", tracking on: " + on + ", readings with the app open: " + looks); string kid = Path.Combine(dir, "NetKid.exe");
             err = Actions.SetNet("NetKid.exe", kid, "Limit", 2000); Check("upload limit is accepted and kept", err == null, err ?? "ok"); Thread.Sleep(3000); int slow = Speed(1500000); bool works = slow > 0 && slow < 3500; Info("upload limit without a restart: " + (works ? "WORKS" : "NOT YET") + ", free " + free + " Kbps, limited to 2000 gave " + slow + " Kbps");
             err = Actions.SetNet("NetKid.exe", kid, "High", 0); Check("high priority is accepted and kept", err == null, err ?? "ok");
             err = Actions.SetNet("NetKid.exe", kid, "Block", 0); Thread.Sleep(1500); int blocked = Speed(200000); Check("block cuts the app off", err == null && blocked < 0, err ?? "result " + blocked);
