@@ -9,10 +9,13 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Build Void
         shell: cmd
-        run: call source\build.bat nopause && if not exist Void.exe exit 1
+        run: |
+          call source\build.bat nopause
+          if not exist Void.exe exit /b 1
+          exit /b 0
       - name: Build tests
         shell: cmd
         run: '"%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /optimize+ /main:VoidApp.SelfTest /out:tests\SelfTest.exe /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Xml.dll /r:System.ServiceProcess.dll source\*.cs tests\SelfTest.cs'
@@ -27,7 +30,7 @@ jobs:
         if: always()
         shell: pwsh
         run: '"::notice title=results::" + ((Get-Content tests\results.txt) -join "%0A")'
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         if: always()
         with:
           name: results
