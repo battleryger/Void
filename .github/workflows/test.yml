@@ -61,5 +61,7 @@ jobs:
           $v = "${{ github.ref_name }}".TrimStart('v')
           $file = [Reflection.AssemblyName]::GetAssemblyName("$PWD\Void.exe").Version.ToString(3)
           if ($file -ne $v) { throw "The tag says $v but Void.exe is $file" }
-          gh release create "v$v" Void.exe --title "Void $v" --notes-file CHANGES.md --latest
+          # Pressing "Publish release" on GitHub makes the tag and an empty release; this fills it with the tested file.
+          gh release view "v$v" *> $null
+          if ($LASTEXITCODE -eq 0) { gh release upload "v$v" Void.exe --clobber } else { gh release create "v$v" Void.exe --title "Void $v" --notes-file CHANGES.md --latest }
           if ($LASTEXITCODE) { exit 1 }
