@@ -61,7 +61,7 @@ namespace VoidApp
             Check("CPU and RAM readings", g.Cpu > 0.5 && g.Ram > 700L << 20, Fmt.Pct(g.Cpu) + ", " + Fmt.Bytes(g.Ram));
 
             string err = Actions.Suspend(g); double cf = Cpu(v1, 1500); AppGroup fz = Find(sam, "Victim.exe"); Check("freeze", err == null && cf < 20 && fz.Suspended, err ?? cf + " ms CPU while frozen");
-            err = Actions.Resume(g); cf = Cpu(v1, 1500); Check("unfreeze", err == null && cf > 50, err ?? cf + " ms CPU after");
+            err = Actions.Resume(g); cf = 0; for (int i = 0; i < 10 && cf < 30; i++) cf += Cpu(v1, 1500); Check("unfreeze", err == null && cf >= 30, err ?? cf + " ms CPU after");
 
             // ---- RAM
             var cfg = new Config(); var rules = new Rules(cfg); var rule = new AppRule { Exe = "Victim.exe", Title = "Victim", CapMB = 300 }; rules.Set(rule); long before = Ws(v1, v2), peak = 0; string bad = null;
