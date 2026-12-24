@@ -37,6 +37,12 @@ jobs:
         if: always()
         shell: pwsh
         run: tests\click.ps1 "$PWD\Void.exe" new
+      - name: Click End app in the other compiler's build
+        if: always()
+        shell: pwsh
+        run: |
+          mkdir tests\other | Out-Null; Copy-Item tests\local-build.bin tests\other\Void.exe
+          tests\click.ps1 "$PWD\tests\other\Void.exe" other
       - name: Report
         if: always()
         shell: pwsh

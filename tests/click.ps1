@@ -8,6 +8,7 @@ public struct R { public int L, T, Ri, B; } public struct P { public int X, Y; }
 public static void Click(int x, int y) { SetCursorPos(x, y); System.Threading.Thread.Sleep(200); mouse_event(2, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(80); mouse_event(4, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(900); } }
 "@
 function Shot($n) { $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $m = New-Object Drawing.Bitmap $b.Width, $b.Height; $g = [Drawing.Graphics]::FromImage($m); $g.CopyFromScreen(0, 0, 0, 0, $m.Size); $m.Save("$PSScriptRoot\$n.png") }
+Remove-Item "$env:APPDATA\Void\log.txt" -ErrorAction SilentlyContinue
 Copy-Item "$PSScriptRoot\SelfTest.exe" "$PSScriptRoot\AAClick.exe" -Force
 $kids = 1..2 | ForEach-Object { Start-Process "$PSScriptRoot\AAClick.exe" 'ram' -PassThru -WindowStyle Hidden }
 $p = Start-Process $exe -PassThru; Start-Sleep 12; $p.Refresh(); $h = $p.MainWindowHandle
@@ -22,3 +23,4 @@ Start-Sleep 6; Shot "click-$label-3"
 $left = @(Get-Process AAClick -ErrorAction SilentlyContinue).Count
 "INFO clicking End app in $label`: window $($c.Ri)x$($c.B), dialog shown: $isDialog, copies still running: $left of 2" | Tee-Object -Append "$PSScriptRoot\results.txt"
 Stop-Process -Name AAClick -Force -ErrorAction SilentlyContinue; Stop-Process $p -Force -ErrorAction SilentlyContinue; Start-Sleep 2
+if (Test-Path "$env:APPDATA\Void\log.txt") { Get-Content "$env:APPDATA\Void\log.txt" -TotalCount 14 | ForEach-Object { "LOG $label $_" } | Tee-Object -Append "$PSScriptRoot\results.txt" }
