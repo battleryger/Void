@@ -73,7 +73,7 @@ namespace VoidApp
                 for (int i = 0; i < 15 && Alive(name).Count > 0; i++) System.Threading.Thread.Sleep(100);
                 if (round == 1) foreach (int pid in Alive(name)) if (first.Contains(pid) && why != "Windows marks it as critical") Run("taskkill.exe", "/F /T /PID " + pid);
             }
-            List<int> left = Alive(name); if (left.Count == 0) return null; bool stuck = left.Exists(first.Contains);
+            List<int> left = Alive(name); if (left.Count == 0) { System.Threading.Thread.Sleep(cameBack ? 1500 : 300); left = Alive(name); } if (left.Count == 0) return null; bool stuck = left.Exists(first.Contains);
             if (!stuck && cameBack) return g.Title + " closed, but something opened it again right away. That's usually its launcher or a background service. End the launcher first, or stop its service on the Services page.";
             return g.Title + " is still running" + (why != null ? ": " + why : ". Windows didn't say why") + ".";
         }

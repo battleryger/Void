@@ -12,7 +12,6 @@ namespace VoidApp
     // Runs Void's real code against throwaway programs on a real copy of Windows. Used by the GitHub workflow, not part of the app.
     static class SelfTest
     {
-        [DllImport("kernel32.dll", SetLastError = true)] static extern bool K32EmptyWorkingSet(IntPtr h);
         static int failed; static readonly List<string> lines = new List<string>();
         static void Check(string what, bool ok, string detail) { if (!ok) failed++; string l = (ok ? "PASS " : "FAIL ") + what + " (" + detail + ")"; lines.Add(l); Console.WriteLine(l); }
         static void Info(string s) { lines.Add("INFO " + s); Console.WriteLine("INFO " + s); }
@@ -25,6 +24,7 @@ namespace VoidApp
         static int Main(string[] a)
         {
             if (a.Length > 0 && a[0] == "ram") { var b = new byte[400 << 20]; var r = new Random(); while (true) { for (int i = 0; i < b.Length; i += 4096) b[i]++; Thread.Sleep(5); } }
+            if (a.Length > 0 && a[0] == "hog") { var l = new List<byte[]>(); try { while (true) { var m = new Native.MemStatus(); m.Length = 64; Native.GlobalMemoryStatusEx(ref m); if (l.Count > 0 && m.AvailPage < 3UL << 30) break; var b = new byte[256 << 20]; for (int i = 0; i < b.Length; i += 4096) b[i] = 1; l.Add(b); } } catch (OutOfMemoryException) { } while (true) { foreach (var b in l) for (int i = 0; i < b.Length; i += 4096) b[i]++; } }
             if (a.Length > 0 && a[0] == "guard") { while (true) { if (Process.GetProcessesByName("Phoenix").Length == 0) Process.Start(new ProcessStartInfo(Path.Combine(dir, "Phoenix.exe"), "idle") { UseShellExecute = false }); Thread.Sleep(50); } }
             if (a.Length > 0 && a[0] == "idle") { Thread.Sleep(600000); return 0; }
             if (a.Length > 0 && a[0] == "up") return Upload(int.Parse(a[1]));
@@ -66,7 +66,9 @@ namespace VoidApp
             Check("RAM limit of 300 MB holds while the app fights it", bad == null && peak <= 320, bad ?? "was " + before + " MB, peak after " + peak + " MB");
             rules.Set(new AppRule { Exe = "Victim.exe", Title = "Victim" }); bad = rules.Enforce(sam.Sample()); Thread.Sleep(6000); long after = Ws(v1, v2); Check("RAM reset gives it back", bad == null && after > 600, bad ?? after + " MB");
             rules.Set(new AppRule { Exe = "Victim.exe", Title = "Victim", ReserveMB = 512 }); bad = null; for (int i = 0; i < 3; i++) { bad = rules.Enforce(sam.Sample()) ?? bad; Thread.Sleep(300); }
-            Actions.Suspend(g); K32EmptyWorkingSet(v1.Handle); K32EmptyWorkingSet(v2.Handle); Thread.Sleep(300); long kept = Ws(v1, v2); Actions.Resume(g); Check("RAM kept for an app survives a purge", bad == null && kept >= 480, bad ?? kept + " MB kept of 512"); rules.Set(new AppRule { Exe = "Victim.exe", Title = "Victim" }); rules.Enforce(sam.Sample());
+            // Same program twice: one with RAM kept for it, one without. Both sit frozen while another app eats all the memory.
+            Process ct = Kid("Control.exe", "ram"); Thread.Sleep(2500); AppGroup cg = Find(sam, "Control.exe"); Actions.Suspend(g); Actions.Suspend(cg); Process hog = Kid("Hog.exe", "hog"); Thread.Sleep(45000); long kept = Ws(v1, v2), lost = Ws(ct); hog.Kill(); hog.WaitForExit(); Actions.Resume(g); Actions.End(cg);
+            Check("RAM kept for an app survives another app eating it all", bad == null && kept >= 480, bad ?? kept + " MB kept of 512; the same app without it was left with " + lost + " MB"); rules.Set(new AppRule { Exe = "Victim.exe", Title = "Victim" }); rules.Enforce(sam.Sample());
             rules.Set(new AppRule { Exe = "Victim.exe", Title = "Victim", Cpu = "High" }); rules.Enforce(sam.Sample()); v1.Refresh(); Check("CPU priority", v1.PriorityClass == ProcessPriorityClass.High, v1.PriorityClass.ToString());
 
             err = Actions.End(Find(sam, "Victim.exe")); Check("End app", err == null && Process.GetProcessesByName("Victim").Length == 0, err ?? "all gone");

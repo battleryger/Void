@@ -26,10 +26,37 @@ jobs:
         if: always()
         shell: pwsh
         run: tests\screenshot.ps1
+      - name: Click End app in the published 1.1.0
+        if: always()
+        shell: pwsh
+        run: |
+          mkdir tests\old | Out-Null
+          Invoke-WebRequest https://github.com/battleryger/Void/releases/download/v1.1.0/Void.exe -OutFile tests\old\Void.exe
+          tests\click.ps1 "$PWD\tests\old\Void.exe" old
+      - name: Click End app in this version
+        if: always()
+        shell: pwsh
+        run: tests\click.ps1 "$PWD\Void.exe" new
       - name: Report
         if: always()
         shell: pwsh
         run: '"::notice title=results::" + ((Get-Content tests\results.txt) -join "%0A")'
+      - name: Preview orbit
+        if: always()
+        shell: pwsh
+        run: tests\preview.ps1 orbit
+      - name: Preview click-old-2
+        if: always()
+        shell: pwsh
+        run: tests\preview.ps1 click-old-2
+      - name: Preview click-old-3
+        if: always()
+        shell: pwsh
+        run: tests\preview.ps1 click-old-3
+      - name: Preview click-new-3
+        if: always()
+        shell: pwsh
+        run: tests\preview.ps1 click-new-3
       - uses: actions/upload-artifact@v5
         if: always()
         with:
