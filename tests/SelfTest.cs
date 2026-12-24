@@ -84,11 +84,12 @@ namespace VoidApp
             // Limits placed on the program itself, with no Windows QoS policy present.
             sam.Rules = rules; rules.Watch();
             // The app times its own upload, starting the moment it opens.
-            foreach (int cap in new[] { 1000, 3000, 8000 })
+            foreach (int cap in new[] { 1000, 3000, 8000, 2000, 5000, 1000, 3000, 8000, 2000, 5000 })
             {
                 rules.Set(new AppRule { Exe = "NetKid.exe", Title = "NetKid", Net = "Limit", UpKbps = cap }); double total = 0; bool go = true; var w = new Thread(() => { Snapshot last = null; while (go) { Snapshot q = sam.Last; if (q != null && q != last) { last = q; AppGroup n = q.Apps.Find(x => x.Name == "NetKid.exe"); if (n != null) total += n.Up; } Thread.Sleep(50); } }); w.Start();
-                int bytes = cap * 125 * 12; int own = Speed("uplate", bytes); Thread.Sleep(1200); go = false; w.Join(); Info("cap " + cap + ": app timed itself at " + own + " Kbps; it sent " + bytes / 1000 + " KB and Void counted " + (total / 1000).ToString("0") + " KB"); Check("upload limit of " + cap + " Kbps without Windows QoS", own > cap * 0.7 && own < cap * 1.25, "app measured " + own + " Kbps");
+                int bytes = cap * 125 * 6; int own = Speed("uplate", bytes); Thread.Sleep(1200); go = false; w.Join(); Info("cap " + cap + ": app timed itself at " + own + " Kbps; it sent " + bytes / 1000 + " KB and Void counted " + (total / 1000).ToString("0") + " KB"); Check("upload limit of " + cap + " Kbps without Windows QoS", own > cap * 0.7 && own < cap * 1.25, "app measured " + own + " Kbps");
             }
+            Process me = Process.GetCurrentProcess(); sam.Rules = null; sam.Idle = true; Thread.Sleep(3000); Info("cost of watching for limited apps: " + (Cpu(me, 5000) / 50).ToString("0.0") + "% of one core"); sam.Idle = false; sam.Rules = rules; Thread.Sleep(1500);
             rules.Set(new AppRule { Exe = "NetKid.exe", Title = "NetKid", Net = "High" }); Process hk = Kid("NetKid.exe", "idle"); Thread.Sleep(3000); Snapshot hs = sam.Last; AppGroup ha = hs.Apps.Find(x => x.Name == "NetKid.exe"); Check("priority without Windows QoS", ha != null && !rules.NetRefused(ha), ha == null ? "app not seen" : "ok"); hk.Kill(); hk.WaitForExit();
             // Reset while the app is open and limited.
             rules.Set(new AppRule { Exe = "NetKid.exe", Title = "NetKid", Net = "Limit", UpKbps = 1000 }); Process lk = Kid("NetKid.exe", "uploop"); Thread.Sleep(5000); double open = 0, held = sam.Last.Apps.Find(x => x.Name == "NetKid.exe").Up * 8 / 1000; rules.Set(new AppRule { Exe = "NetKid.exe", Title = "NetKid" }); Snapshot prev2 = null;

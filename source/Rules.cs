@@ -86,29 +86,39 @@ namespace VoidApp
         {
             var t = new System.Threading.Thread(() =>
             {
+                var known = new HashSet<int>(); var ids = new int[4096]; string sig = "";
                 while (!stop)
                 {
-                    var want = new List<AppRule>(); lock (cfg) foreach (AppRule r in cfg.Rules) if (r.Net == "Limit" || r.Net == "High") want.Add(r);
-                    foreach (AppRule r in want) try { Catch(r); } catch (Exception e) { Program.Log(e); }
-                    System.Threading.Thread.Sleep(want.Count > 0 ? 150 : 1000);
+                    var want = new Dictionary<string, AppRule>(StringComparer.OrdinalIgnoreCase); string now = "";
+                    lock (cfg) foreach (AppRule r in cfg.Rules) if ((r.Net == "Limit" || r.Net == "High") && !Actions.IsProtected(r.Exe)) { want[r.Exe] = r; now += r.Exe + "|"; }
+                    if (now != sig) { sig = now; known.Clear(); }
+                    if (want.Count == 0) { System.Threading.Thread.Sleep(500); continue; }
+                    int used; // Listing IDs is nearly free; only processes that are new since last time are looked at.
+                    if (Native.K32EnumProcesses(ids, ids.Length * 4, out used))
+                    {
+                        if (used == ids.Length * 4) { ids = new int[ids.Length * 2]; continue; }
+                        var seen = new HashSet<int>(); for (int i = 0; i < used / 4; i++) { seen.Add(ids[i]); if (ids[i] > 4 && !known.Contains(ids[i])) try { Catch(ids[i], want); } catch (Exception e) { Program.Log(e); } }
+                        known = seen;
+                    }
+                    System.Threading.Thread.Sleep(20);
                 }
             });
-            t.IsBackground = true; t.Name = "limit watch"; t.Start();
+            t.IsBackground = true; t.Name = "limit watch"; t.Priority = System.Threading.ThreadPriority.AboveNormal; t.Start();
         }
-        void Catch(AppRule r)
+        void Catch(int pid, Dictionary<string, AppRule> want)
         {
-            if (Actions.IsProtected(r.Exe)) return; string name = r.Exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? r.Exe.Substring(0, r.Exe.Length - 4) : r.Exe;
-            foreach (System.Diagnostics.Process x in System.Diagnostics.Process.GetProcessesByName(name))
-                using (x)
-                {
-                    var p = new Proc(); p.Pid = x.Id; p.Name = r.Exe; IntPtr h = Native.OpenProcess(Native.QUERY_LTD, false, x.Id); if (h == IntPtr.Zero) continue;
-                    long e, k, u; bool ok = Native.GetProcessTimes(h, out p.Create, out e, out k, out u); Native.CloseHandle(h); if (!ok) continue;
-                    lock (done)
-                    {
-                        if (stop) return; Done d; if (done.ContainsKey(Key(p))) continue;
-                        d = new Done(); d.Cpu = "Normal"; d.Min = d.Max = 0; d.Kbps = r.Net == "Limit" ? r.UpKbps : 0; d.High = r.Net == "High"; d.NetBad = !Actions.SetJob(p, ref d.Job, d.Kbps, d.High); d.Born = DateTime.UtcNow; done[Key(p)] = d;
-                    }
-                }
+            IntPtr h = Native.OpenProcess(Native.QUERY_LTD, false, pid); if (h == IntPtr.Zero) return; var p = new Proc(); p.Pid = pid; AppRule r;
+            try
+            {
+                var sb = new System.Text.StringBuilder(1024); int len = sb.Capacity; if (!Native.QueryFullProcessImageNameW(h, 0, sb, ref len)) return;
+                p.Name = System.IO.Path.GetFileName(sb.ToString()); long e, k, u; if (!want.TryGetValue(p.Name, out r) || !Native.GetProcessTimes(h, out p.Create, out e, out k, out u)) return;
+            }
+            finally { Native.CloseHandle(h); }
+            lock (done)
+            {
+                if (stop || done.ContainsKey(Key(p))) return;
+                var d = new Done(); d.Cpu = "Normal"; d.Min = d.Max = 0; d.Kbps = r.Net == "Limit" ? r.UpKbps : 0; d.High = r.Net == "High"; d.NetBad = !Actions.SetJob(p, ref d.Job, d.Kbps, d.High); d.Born = DateTime.UtcNow; done[Key(p)] = d;
+            }
         }
         // On exit, lift the limits that only Void maintains, so nothing is left stuck on an app.
         public void Release()
