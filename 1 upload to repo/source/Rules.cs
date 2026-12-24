@@ -1,0 +1,131 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Xml.Serialization;
+
+namespace VoidApp
+{
+    public class AppRule
+    {
+        public string Exe, Title, Path, Cpu = "Normal", Net = "";
+        public int CapMB, ReserveMB, UpKbps = 1000;
+        public bool IsEmpty { get { return CapMB == 0 && ReserveMB == 0 && Cpu == "Normal" && Net == ""; } }
+        public string Describe()
+        {
+            var p = new List<string>();
+            if (CapMB > 0) p.Add("RAM capped at " + Fmt.MB(CapMB));
+            if (ReserveMB > 0) p.Add(Fmt.MB(ReserveMB) + " RAM kept for it");
+            if (Cpu != "Normal") p.Add(Cpu.ToLower() + " CPU priority");
+            if (Net == "High") p.Add("high internet priority");
+            if (Net == "Limit") p.Add("upload limited to " + Fmt.Kbps(UpKbps));
+            if (Net == "Block") p.Add("internet blocked");
+            string s = string.Join(", ", p.ToArray());
+            return s.Length == 0 ? "No limits" : char.ToUpper(s[0]) + s.Substring(1);
+        }
+    }
+    public class RemovedStartup { public string Place, Name, Value, Kind, Title; }
+    public class Config
+    {
+        public List<AppRule> Rules = new List<AppRule>();
+        public List<RemovedStartup> Removed = new List<RemovedStartup>();
+        public bool CloseToTray;
+
+        public static string Dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Void");
+        static string File1 { get { return System.IO.Path.Combine(Dir, "settings.xml"); } }
+        public static Config Load()
+        {
+            try { using (var f = File.OpenRead(File1)) return (Config)new XmlSerializer(typeof(Config)).Deserialize(f); }
+            catch (FileNotFoundException) { } catch (DirectoryNotFoundException) { }
+            catch (Exception e) { Program.Log(e); try { File.Copy(File1, File1 + ".bad", true); } catch { } }
+            return new Config();
+        }
+        public void Save()
+        {
+            Directory.CreateDirectory(Dir); string t = File1 + ".tmp";
+            using (var f = File.Create(t)) new XmlSerializer(typeof(Config)).Serialize(f, this);
+            if (File.Exists(File1)) File.Delete(File1); File.Move(t, File1);
+        }
+    }
+
+    // Applies saved RAM and CPU limits to apps whenever they are running. Internet limits live in Windows itself.
+    class Rules
+    {
+        readonly Config cfg;
+        class Done { public long Min = -1, Max = -1; public string Cpu; }
+        readonly Dictionary<long, Done> done = new Dictionary<long, Done>();
+        public Rules(Config c) { cfg = c; }
+        public AppRule Find(string exe)
+        {
+            lock (cfg) foreach (AppRule r in cfg.Rules) if (string.Equals(r.Exe, exe, StringComparison.OrdinalIgnoreCase)) return r;
+            return null;
+        }
+        public void Set(AppRule r)
+        {
+            lock (cfg)
+            {
+                cfg.Rules.RemoveAll(x => string.Equals(x.Exe, r.Exe, StringComparison.OrdinalIgnoreCase));
+                if (!r.IsEmpty) cfg.Rules.Add(r);
+                cfg.Save();
+            }
+        }
+        static long Key(Proc p) { return p.Create ^ ((long)p.Pid << 40); }
+
+        // Splits an app-wide amount between its processes by how much each one is using.
+        public static long Share(long total, long ws, long sum, int n)
+        {
+            long floor = Math.Min(16L << 20, total / Math.Max(1, n));
+            long free = Math.Max(0, total - floor * n);
+            return floor + (sum > 0 ? (long)(free * ((double)ws / sum)) : free / Math.Max(1, n));
+        }
+
+        public string Enforce(Snapshot s)
+        {
+            string problem = null; var live = new HashSet<long>();
+            foreach (AppGroup g in s.Apps)
+            {
+                AppRule r = Find(g.Name);
+                foreach (Proc p in g.Procs) live.Add(Key(p));
+                bool any = false; foreach (Proc p in g.Procs) any |= done.ContainsKey(Key(p));
+                if ((r == null && !any) || g.IsProtected) continue;
+                long cap = r == null ? 0 : (long)r.CapMB << 20, res = r == null ? 0 : (long)r.ReserveMB << 20;
+                if (cap > 0 && res > cap) res = cap;
+                string cpu = r == null ? "Normal" : r.Cpu;
+                bool cpuDue = false;
+                foreach (Proc p in g.Procs)
+                {
+                    Done d; if (!done.TryGetValue(Key(p), out d)) { done[Key(p)] = d = new Done(); d.Cpu = "Normal"; d.Min = d.Max = 0; }
+                    long max = cap > 0 ? Share(cap, p.WorkingSet, g.WorkingSet, g.Procs.Count) : 0;
+                    long min = res > 0 ? Share(res, p.WorkingSet, g.WorkingSet, g.Procs.Count) : 0;
+                    if (min > 0 && max > 0) min = Math.Min(min, max - (1 << 20)); if (min < 0) min = 0;
+                    if (Moved(d.Min, min) || Moved(d.Max, max))
+                    {
+                        if (!Actions.SetRam(p, min, max)) problem = g.Title + ": Windows refused the RAM setting" + (res > 0 ? ". There may not be enough free RAM to keep that much for it" : "") + ".";
+                        d.Min = min; d.Max = max;
+                    }
+                    if (d.Cpu != cpu) { cpuDue = true; d.Cpu = cpu; }
+                }
+                if (cpuDue) { string e = Actions.SetCpu(g, cpu); if (e != null) problem = e; }
+                if (r == null) foreach (Proc p in g.Procs) done.Remove(Key(p));
+            }
+            var dead = new List<long>(); foreach (long k in done.Keys) if (!live.Contains(k)) dead.Add(k);
+            foreach (long k in dead) done.Remove(k);
+            return problem;
+        }
+        static bool Moved(long a, long b) { return a != b && (a == 0 || b == 0 || Math.Abs(a - b) > Math.Max(a / 10, 4L << 20)); }
+    }
+
+    static class Fmt
+    {
+        static string N(double v) { return v.ToString(v >= 100 ? "0" : v >= 10 ? "0.#" : "0.##"); }
+        public static string Bytes(double b)
+        {
+            if (b <= 0) return "0 MB"; if (b < 1048576) return (b / 1024).ToString("0") + " KB";
+            if (b < 1073741824) return (b / 1048576).ToString("0") + " MB"; return (b / 1073741824).ToString(b < 107374182400 ? "0.0" : "0") + " GB";
+        }
+        public static string MB(int m) { return Bytes((double)m * 1048576); }
+        public static string Rate(double b) { double k = b * 8 / 1000; return k < 1 ? "0" : k < 1000 ? k.ToString("0") + " Kbps" : N(k / 1000) + " Mbps"; }
+        public static string Kbps(int k) { return k < 1000 ? k + " Kbps" : N(k / 1000.0) + " Mbps"; }
+        public static string DiskRate(double b) { return b < 51200 ? "0" : N(b / 1048576) + " MB/s"; }
+        public static string Pct(double p) { return p < 0.05 ? "0%" : p < 10 ? p.ToString("0.0") + "%" : p.ToString("0") + "%"; }
+    }
+}
