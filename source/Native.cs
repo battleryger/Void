@@ -26,6 +26,11 @@ namespace VoidApp
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern IntPtr CreateFileW(string n, uint a, uint s, IntPtr sec, uint d, uint f, IntPtr t);
         [DllImport("kernel32.dll", SetLastError = true)] public static extern bool DeviceIoControl(IntPtr h, uint code, byte[] inb, int inl, byte[] outb, int outl, out int ret, IntPtr ov);
 
+        // Network limits placed directly on a running process. Needs no Windows QoS service and no restart.
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern IntPtr CreateJobObjectW(IntPtr sec, string name);
+        [DllImport("kernel32.dll", SetLastError = true)] public static extern bool AssignProcessToJobObject(IntPtr job, IntPtr proc);
+        [DllImport("kernel32.dll", SetLastError = true)] public static extern bool SetInformationJobObject(IntPtr job, int cls, ref NetRate r, int size);
+        [StructLayout(LayoutKind.Sequential)] public struct NetRate { public ulong MaxBytesPerSecond; public uint Flags; public byte Dscp; }
         [StructLayout(LayoutKind.Sequential)] public struct PowerThrottle { public uint Version, ControlMask, StateMask; }
         [StructLayout(LayoutKind.Sequential)]
         public struct MemStatus { public uint Length, Load; public ulong TotalPhys, AvailPhys, TotalPage, AvailPage, TotalVirt, AvailVirt, Ext; }

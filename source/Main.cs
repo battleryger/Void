@@ -12,7 +12,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Void")]
 [assembly: AssemblyProduct("Void")]
 [assembly: AssemblyDescription("Void")]
-[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.2.1.0")]
 
 namespace VoidApp
 {
@@ -185,7 +185,13 @@ namespace VoidApp
             if (r.CapMB > 0) { bool ok = app.WorkingSet <= ((long)r.CapMB << 20) * 1.08; c = ok ? Ui.Net : Ui.Hot; return ok ? "Limit holding at " + Fmt.Bytes(app.WorkingSet) : "Over limit, " + Fmt.Bytes(app.WorkingSet); }
             c = Rules.Refused(app) ? Ui.Hot : Ui.Net; return Rules.Refused(app) ? "Windows refused this" : "Keeping " + Fmt.MB(r.ReserveMB);
         }
-        string NetState(out Color c) { c = Ui.Dim; AppRule r = Rules.Find(app.Name); if (netBusy) return "Updating"; if (r == null || r.Net == "") return "Default"; c = Ui.Net; if (r.Net != "Block" && Actions.NeedsRestart) { c = Ui.Cpu; return "Restart PC to start"; } return r.Net == "Limit" ? "Upload limit on" : r.Net == "Block" ? "Blocked" : "High priority on"; }
+double upAvg; string upFor;
+        string NetState(out Color c)
+        {
+            c = Ui.Dim; AppRule r = Rules.Find(app.Name); if (netBusy) return "Updating"; if (r == null || r.Net == "") return "Default"; c = Ui.Net; if (r.Net == "Block") return "Blocked";
+            if (Rules.NetRefused(app)) { c = Ui.Cpu; return "Restart the app to apply"; } if (r.Net == "High") return "High priority on";
+            if (upAvg * 8 / 1000 > r.UpKbps * 1.4) { c = Ui.Hot; return "Over limit, " + Fmt.Rate(upAvg); } return "Limit on, now " + (upAvg < 125 ? "idle" : Fmt.Rate(upAvg));
+        }
         void Dirty() { Resets(); DirtyCore(); }
         void DirtyCore() { apply.Enabled = !netBusy; Invalidate(); }
         public void Init(long ramBytes)
@@ -195,7 +201,7 @@ namespace VoidApp
         }
         public void Show(AppGroup g)
         {
-            bool changed = g == null || app == null || app.Name != g.Name; app = g;
+            bool changed = g == null || app == null || app.Name != g.Name; app = g; if (g != null) { if (upFor != g.Name) { upFor = g.Name; upAvg = g.Up; } else upAvg += (g.Up - upAvg) * 0.3; }
             if (g != null) pause.Text = g.Suspended ? "Unfreeze" : "Freeze";
             if (changed)
             {
@@ -239,7 +245,7 @@ end.Enabled = false; Say("Ending " + g.Title + "...", false);
                     ui.BeginInvoke((Action)(() =>
                     {
                         busy(false); if (err != null) { say("Windows didn't accept the internet setting: " + err, true); return; }
-                        var n = new AppRule(); n.Exe = r.Exe; n.Title = r.Title; n.Path = r.Path; n.CapMB = r.CapMB; n.ReserveMB = r.ReserveMB; n.Cpu = r.Cpu; n.Net = wanted; n.UpKbps = kbps; rules.Set(n); say(Actions.NeedsRestart && (wanted == "High" || wanted == "Limit") ? "Saved. Restart your PC once so Windows starts using per-app internet settings." : done, false);
+                        var n = new AppRule(); n.Exe = r.Exe; n.Title = r.Title; n.Path = r.Path; n.CapMB = r.CapMB; n.ReserveMB = r.ReserveMB; n.Cpu = r.Cpu; n.Net = wanted; n.UpKbps = kbps; rules.Set(n); say(Actions.Lasts ? done : done + " It works while Void is running.", false);
                     }));
                 }
                 catch { }
@@ -318,7 +324,7 @@ end.Enabled = false; Say("Ending " + g.Title + "...", false);
         protected override void OnDeactivate(EventArgs e) { base.OnDeactivate(e); Motion(); }
         // The orbit only moves while you're looking at it, so Void stays light when a game is in front.
         void Motion() { sampler.Idle = !Visible || WindowState == FormWindowState.Minimized; orbit.Animate(nav.Index == 0 && Visible && WindowState != FormWindowState.Minimized && ActiveForm != null); }
-        protected override void OnFormClosing(FormClosingEventArgs e) { if (cfg.CloseToTray && !quitting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); tray.Visible = true; Motion(); return; } tray.Visible = false; sampler.Stop(); base.OnFormClosing(e); }
+        protected override void OnFormClosing(FormClosingEventArgs e) { if (cfg.CloseToTray && !quitting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); tray.Visible = true; Motion(); return; } tray.Visible = false; sampler.Stop(); rules.Release(); base.OnFormClosing(e); }
 
         public void Say(string s, bool bad) { status = s; statusBad = bad; statusAt = DateTime.Now; Invalidate(); }
         void Pick(string name) { selected = name; apps.SelectedKey = name; orbit.SelectedKey = name; insp.Show(snap == null ? null : snap.Apps.Find(g => g.Name == name)); apps.Invalidate(); orbit.Invalidate(); }

@@ -52,7 +52,7 @@ namespace VoidApp
     class Rules
     {
         readonly Config cfg;
-        class Done { public bool Bad; public long Min = -1, Max = -1; public string Cpu; }
+        class Done { public bool Bad, NetBad, High; public int Kbps; public IntPtr Job; public long Min = -1, Max = -1; public string Cpu; }
         readonly Dictionary<long, Done> done = new Dictionary<long, Done>();
         public Rules(Config c) { cfg = c; }
         public AppRule Find(string exe)
@@ -79,6 +79,12 @@ namespace VoidApp
             return floor + (sum > 0 ? (long)(free * ((double)ws / sum)) : free / Math.Max(1, n));
         }
 
+        // On exit, lift the limits that only Void maintains, so nothing is left stuck on an app.
+        public void Release()
+        {
+            lock (done) foreach (Done d in done.Values) if (d.Job != IntPtr.Zero) { Actions.SetJob(null, ref d.Job, 0, false); Native.CloseHandle(d.Job); d.Job = IntPtr.Zero; }
+        }
+        public bool NetRefused(AppGroup g) { lock (done) foreach (Proc p in g.Procs) { Done d; if (done.TryGetValue(Key(p), out d) && d.NetBad) return true; } return false; }
         public bool Refused(AppGroup g) { lock (done) foreach (Proc p in g.Procs) { Done d; if (done.TryGetValue(Key(p), out d) && d.Bad) return true; } return false; }
         public string Enforce(Snapshot s) { lock (done) return EnforceCore(s); }
         string EnforceCore(Snapshot s)
@@ -107,11 +113,17 @@ namespace VoidApp
                     }
                     if (d.Cpu != cpu) { cpuDue = true; d.Cpu = cpu; }
                 }
+                int kbps = r != null && r.Net == "Limit" ? r.UpKbps : 0; bool high = r != null && r.Net == "High";
+                foreach (Proc p in g.Procs)
+                {
+                    Done d = done[Key(p)]; if (d.Kbps == kbps && d.High == high) continue; d.Kbps = kbps; d.High = high;
+                    d.NetBad = !Actions.SetJob(p, ref d.Job, kbps, high); if (d.NetBad) problem = g.Title + ": Windows refused the internet setting for part of it. Restart " + g.Title + " and it should apply.";
+                }
                 if (cpuDue) { string e = Actions.SetCpu(g, cpu); if (e != null) problem = e; }
-                if (r == null) foreach (Proc p in g.Procs) done.Remove(Key(p));
+                if (r == null) foreach (Proc p in g.Procs) if (done[Key(p)].Job == IntPtr.Zero) done.Remove(Key(p));
             }
             var dead = new List<long>(); foreach (long k in done.Keys) if (!live.Contains(k)) dead.Add(k);
-            foreach (long k in dead) done.Remove(k);
+            foreach (long k in dead) { if (done[k].Job != IntPtr.Zero) Native.CloseHandle(done[k].Job); done.Remove(k); }
             return problem;
         }
         static bool Moved(long a, long b) { return a != b && (a == 0 || b == 0 || Math.Abs(a - b) > Math.Max(a / 10, 4L << 20)); }
