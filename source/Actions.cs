@@ -17,12 +17,13 @@ namespace VoidApp
         public static bool IsProtected(string name) { return Protected.Contains(name) || name.StartsWith("Process "); }
 
         // Opens the process only if it is still the same one that was on screen (Windows reuses process IDs).
+        // Start times are compared loosely: Windows can report the same process a hair differently depending on how you ask.
         static IntPtr Open(Proc p, uint access)
         {
             IntPtr h = Native.OpenProcess(access | Native.QUERY_LTD, false, p.Pid);
             if (h == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
             long c, e, k, u;
-            if (Native.GetProcessTimes(h, out c, out e, out k, out u) && p.Create != 0 && c != p.Create) { Native.CloseHandle(h); throw new Win32Exception(87); }
+            if (Native.GetProcessTimes(h, out c, out e, out k, out u) && p.Create != 0 && Math.Abs(c - p.Create) > 30000000L) { Native.CloseHandle(h); throw new Win32Exception(87); }
             return h;
         }
         static bool Critical(IntPtr h) { int v = 0; try { return Native.NtQueryInformationProcess(h, 29, ref v, 4, IntPtr.Zero) == 0 && v != 0; } catch { return false; } }
@@ -53,7 +54,34 @@ namespace VoidApp
             return failed == 0 ? null : g.Title + ": " + failed + " of " + g.Procs.Count + " could not be changed (" + err.TrimEnd('.') + ").";
         }
 
-        public static string End(AppGroup g) { return Each(g, Native.TERMINATE | Native.QUERY, h => Native.TerminateProcess(h, 1)); }
+// Ends every running copy, looks again to make sure, and only then reports success. Takes up to a few seconds, so call it off the UI thread.
+        public static string End(AppGroup g)
+        {
+            if (IsProtected(g.Name)) return g.Title + " is part of Windows. Ending it could crash your PC, so Void leaves it alone.";
+            string name = g.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? g.Name.Substring(0, g.Name.Length - 4) : g.Name, why = null; var first = new HashSet<int>(); bool cameBack = false;
+            for (int round = 0; round < 4; round++)
+            {
+                List<int> alive = Alive(name); if (alive.Count == 0) { if (round > 0) System.Threading.Thread.Sleep(700); alive = Alive(name); if (alive.Count == 0) return null; }
+                if (round == 0) first.UnionWith(alive); else foreach (int pid in alive) cameBack |= !first.Contains(pid);
+                foreach (int pid in alive)
+                {
+                    IntPtr h = Native.OpenProcess(Native.TERMINATE | Native.QUERY_LTD, false, pid);
+                    if (h == IntPtr.Zero) { int c = Marshal.GetLastWin32Error(); if (c != 87) why = Reason(c); continue; }
+                    if (Critical(h)) why = "Windows marks it as critical"; else if (!Native.TerminateProcess(h, 1)) { int c = Marshal.GetLastWin32Error(); if (c != 5 || Alive(name).Contains(pid)) why = Reason(c); }
+                    Native.CloseHandle(h);
+                }
+                for (int i = 0; i < 15 && Alive(name).Count > 0; i++) System.Threading.Thread.Sleep(100);
+                if (round == 1) foreach (int pid in Alive(name)) if (first.Contains(pid) && why != "Windows marks it as critical") Run("taskkill.exe", "/F /T /PID " + pid);
+            }
+            List<int> left = Alive(name); if (left.Count == 0) { System.Threading.Thread.Sleep(cameBack ? 1500 : 300); left = Alive(name); } if (left.Count == 0) return null; bool stuck = left.Exists(first.Contains);
+            if (!stuck && cameBack) return g.Title + " closed, but something opened it again right away. That's usually its launcher or a background service. End the launcher first, or stop its service on the Services page.";
+            return g.Title + " is still running" + (why != null ? ": " + why : ". Windows didn't say why") + ".";
+        }
+        static string Reason(int code) { return code == 5 ? "Windows denied access. Anti-cheat, antivirus and some system apps protect themselves" : new Win32Exception(code).Message.TrimEnd('.'); }
+        static List<int> Alive(string name)
+        {
+            var r = new List<int>(); foreach (Process p in Process.GetProcessesByName(name)) using (p) { bool gone = false; try { gone = p.HasExited; } catch { } if (!gone) r.Add(p.Id); } return r;
+        }
         static readonly HashSet<long> frozen = new HashSet<long>();
         static long Key(Proc p) { return p.Create ^ ((long)p.Pid << 40); }
         public static bool IsFrozen(Proc p) { lock (frozen) return frozen.Contains(Key(p)); }
@@ -115,6 +143,11 @@ namespace VoidApp
 
         static string Q(string s) { return "'" + s.Replace("'", "''").Replace("\u2018", "\u2018\u2018").Replace("\u2019", "\u2019\u2019") + "'"; }
 
+        const string QosKey = @"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\Tcpip\QoS";
+        // Windows ignores per-app upload limits and priority on home networks until this is set. It is read when the PC starts.
+        static bool HomeQosOn() { try { object v = Microsoft.Win32.Registry.GetValue(QosKey, "Do not use NLA", null); return v != null && v.ToString() == "1"; } catch { return false; } }
+        public static bool NeedsRestart;
+
         // mode: "", High, Limit, Block. Replaces whatever Void set for this app before.
         public static string SetNet(string exe, string path, string mode, int upKbps)
         {
@@ -129,6 +162,10 @@ namespace VoidApp
                 if (path == null) return "Void can't find where " + exe + " is installed, so it can't block it.";
                 foreach (string d in new[] { "Outbound", "Inbound" }) c.Append("New-NetFirewallRule -DisplayName " + fw + " -Direction " + d + " -Action Block -Program " + Q(path) + "|Out-Null;");
             }
+            // Look again, so a setting Windows quietly dropped is never reported as saved.
+            if (mode == "High" || mode == "Limit") c.Append("if(-not(Get-NetQosPolicy -ErrorAction SilentlyContinue|Where-Object{$_.Name -eq " + qos + "})){throw 'Windows did not keep the setting.'};");
+            if (mode == "Block") c.Append("if(@(Get-NetFirewallRule -DisplayName " + fw + "|Where-Object{$_.Enabled -eq 'True'}).Count -lt 2){throw 'Windows Firewall did not keep the block.'};if(@(Get-NetFirewallProfile|Where-Object{$_.Enabled -eq 'False'}).Count -eq 3){throw 'Windows Firewall is turned off, so nothing can be blocked.'};");
+            if ((mode == "High" || mode == "Limit") && !HomeQosOn()) { Microsoft.Win32.Registry.SetValue(QosKey, "Do not use NLA", "1", Microsoft.Win32.RegistryValueKind.String); NeedsRestart = true; }
             c.Append("}catch{[Console]::Error.WriteLine($_.Exception.Message);exit 1}");
             return Run("WindowsPowerShell\\v1.0\\powershell.exe", "-NoProfile -NonInteractive -Command \"" + c.ToString().Replace("\"", "\\\"") + "\"");
         }

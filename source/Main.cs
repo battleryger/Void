@@ -12,7 +12,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Void")]
 [assembly: AssemblyProduct("Void")]
 [assembly: AssemblyDescription("Void")]
-[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
 
 namespace VoidApp
 {
@@ -34,7 +34,8 @@ namespace VoidApp
                 AppDomain.CurrentDomain.UnhandledException += (o, e) => Log(e.ExceptionObject as Exception ?? new Exception("unknown"));
                 using (Graphics g = Graphics.FromHwnd(IntPtr.Zero)) Ui.K = g.DpiX / 96f;
                 try { Native.EnablePrivileges(); } catch (Exception e) { Log(e); }
-                var f = new MainForm(Array.IndexOf(args, "--tray") >= 0); if (updated) f.Say("Void is now version " + Updater.Current.ToString(3) + ".", false);
+                MainForm f = null; Application.ThreadException += (o, e) => { if (f != null) f.Say("That didn't work: " + e.Exception.Message, true); };
+                f = new MainForm(Array.IndexOf(args, "--tray") >= 0); if (updated) f.Say("Void is now version " + Updater.Current.ToString(3) + ".", false);
                 var t = new Thread(() => { try { while (show.WaitOne()) f.BeginInvoke((Action)f.Reveal); } catch { } }); t.IsBackground = true; t.Start();
                 Application.Run(f);
             }
@@ -154,21 +155,39 @@ namespace VoidApp
     class Inspector : Base
     {
         AppGroup app; public Rules Rules; public Action<string, bool> Say; public Action<string> Ended; public new Action Refresh; bool netBusy;
-        readonly Btn end = new Btn("End app"), pause = new Btn("Freeze"), apply = new Btn("Save limits"), where = new Btn("Open folder");
+        readonly Btn end = new Btn("End app"), pause = new Btn("Freeze"), apply = new Btn("Save limits"), where = new Btn("Open folder"), resetRam = new Btn("Reset"), resetNet = new Btn("Reset");
         readonly Slider cap = new Slider("Limit RAM to"), keep = new Slider("Keep RAM for it"), up = new Slider("Upload limit");
         readonly Segments cpu = new Segments("Low", "Normal", "High"), net = new Segments("Normal", "High", "Limit", "Block"); static readonly string[] Modes = { "", "High", "Limit", "Block" }, Levels = { "Low", "Normal", "High" };
         public Inspector()
         {
             BackColor = Ui.Panel; end.Solid = true; end.Accent = Ui.Hot; apply.Solid = true; apply.Accent = Ui.Gpu; cpu.Accent = Ui.Cpu; net.Accent = Ui.Net; up.Accent = Ui.Net; cpu.AccessibleName = "CPU priority"; net.AccessibleName = "Internet";
             up.Steps = new[] { 100, 250, 500, 1000, 2000, 3000, 5000, 10000, 20000, 50000, 100000 }; up.Show = Fmt.Kbps; cap.Show = v => v == 0 ? "No limit" : Fmt.MB(v); keep.Show = v => v == 0 ? "Off" : Fmt.MB(v);
-            foreach (Control c in new Control[] { end, pause, cap, keep, cpu, net, up, apply, where }) { Controls.Add(c); c.Visible = false; }
+            foreach (Control c in new Control[] { end, pause, cap, keep, cpu, net, up, apply, where, resetRam, resetNet }) { Controls.Add(c); c.Visible = false; }
             cap.Changed += Dirty; keep.Changed += Dirty; cpu.Changed += Dirty; up.Changed += Dirty; net.Changed += () => { up.Visible = net.Index == 2; Dirty(); };
             end.Click += (o, e) => End(); pause.Click += (o, e) => { string r = app.Suspended ? Actions.Resume(app) : Actions.Suspend(app); Say(r ?? app.Title + (app.Suspended ? " is running again." : " is frozen. It keeps its RAM but uses no CPU."), r != null); Refresh(); };
             where.Click += (o, e) => { try { if (app.Path != null) Process.Start(new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"), "/select,\"" + app.Path + "\"")); } catch (Exception x) { Say(x.Message, true); } };
-            apply.Click += (o, e) => Apply();
+            apply.Click += (o, e) => Apply(); resetRam.AccessibleName = "Reset RAM to default"; resetNet.AccessibleName = "Reset internet to default";
+            resetRam.Click += (o, e) => { cap.Value = 0; keep.Value = 0; AppRule r = Saved(); r.CapMB = r.ReserveMB = 0; Store(r, app.Title + "'s RAM is back to default."); };
+            resetNet.Click += (o, e) => { net.Index = 0; up.Value = 1000; up.Visible = false; AppRule r = Saved(); r.Net = ""; r.UpKbps = 1000; Store(r, app.Title + "'s internet is back to default."); };
         }
         public AppGroup App { get { return app; } }
-        void Dirty() { apply.Enabled = !netBusy; Invalidate(); }
+        public string LastEnded; public DateTime EndedAt;
+        AppRule Saved()
+        {
+            var n = new AppRule(); n.Exe = app.Name; n.Title = app.Title; n.Path = app.Path; AppRule r = Rules.Find(app.Name); if (r != null) { n.CapMB = r.CapMB; n.ReserveMB = r.ReserveMB; n.Cpu = r.Cpu; n.Net = r.Net; n.UpKbps = r.UpKbps; } return n;
+        }
+        void Store(AppRule r, string done) { Save(Rules, r, this, (t, bad) => Say(bad || t.StartsWith("Updating") ? t : done, bad), b => { netBusy = b; apply.Enabled = false; Resets(); Invalidate(); }); Refresh(); }
+        void Resets() { AppRule r = app == null ? null : Rules.Find(app.Name); resetRam.Enabled = !netBusy && (cap.Value != 0 || keep.Value != 0 || (r != null && (r.CapMB != 0 || r.ReserveMB != 0))); resetNet.Enabled = !netBusy && (net.Index != 0 || (r != null && r.Net != "")); }
+        // What is really happening right now, measured, not just what was asked for.
+        string RamState(out Color c)
+        {
+            c = Ui.Dim; AppRule r = Rules.Find(app.Name); if (r == null || (r.CapMB == 0 && r.ReserveMB == 0)) return "Default";
+            if (r.CapMB > 0) { bool ok = app.WorkingSet <= ((long)r.CapMB << 20) * 1.08; c = ok ? Ui.Net : Ui.Hot; return ok ? "Limit holding at " + Fmt.Bytes(app.WorkingSet) : "Over limit, " + Fmt.Bytes(app.WorkingSet); }
+            c = Rules.Refused(app) ? Ui.Hot : Ui.Net; return Rules.Refused(app) ? "Windows refused this" : "Keeping " + Fmt.MB(r.ReserveMB);
+        }
+        string NetState(out Color c) { c = Ui.Dim; AppRule r = Rules.Find(app.Name); if (netBusy) return "Updating"; if (r == null || r.Net == "") return "Default"; c = Ui.Net; if (r.Net != "Block" && Actions.NeedsRestart) { c = Ui.Cpu; return "Restart PC to start"; } return r.Net == "Limit" ? "Upload limit on" : r.Net == "Block" ? "Blocked" : "High priority on"; }
+        void Dirty() { Resets(); DirtyCore(); }
+        void DirtyCore() { apply.Enabled = !netBusy; Invalidate(); }
         public void Init(long ramBytes)
         {
             int total = (int)(ramBytes >> 20); if (cap.Steps.Length > 1 || total == 0) return; var a = new List<int> { 0 }; foreach (int v in new[] { 256, 512, 768, 1024, 1536, 2048, 3072, 4096, 6144, 8192, 10240, 12288, 16384, 20480, 24576, 32768, 49152, 65536 }) if (v < total) a.Add(v);
@@ -181,16 +200,22 @@ namespace VoidApp
             if (changed)
             {
                 bool v = g != null, can = v && !g.IsProtected; foreach (Control c in Controls) c.Visible = v && (can || c == where);
-                if (v) { AppRule r = Rules.Find(g.Name) ?? new AppRule(); cap.Value = r.CapMB; keep.Value = r.ReserveMB; up.Value = r.UpKbps; cpu.Index = Array.IndexOf(Levels, r.Cpu); net.Index = Array.IndexOf(Modes, r.Net); up.Visible = can && net.Index == 2; apply.Enabled = false; where.Enabled = g.Path != null; }
+                if (v) { AppRule r = Rules.Find(g.Name) ?? new AppRule(); cap.Value = r.CapMB; keep.Value = r.ReserveMB; up.Value = r.UpKbps; cpu.Index = Array.IndexOf(Levels, r.Cpu); net.Index = Array.IndexOf(Modes, r.Net); up.Visible = can && net.Index == 2; apply.Enabled = false; Resets(); where.Enabled = g.Path != null; }
                 OnLayout(new LayoutEventArgs(this, "Bounds"));
             }
+            if (g != null) Resets();
             Invalidate();
         }
         public void End()
         {
             if (app == null) return; AppGroup g = app; if (g.IsProtected) { Say(g.Title + " is part of Windows and can't be ended here.", true); return; }
             if (!Ask.Confirm(FindForm(), "End " + g.Title + "?", (g.Procs.Count == 1 ? "This closes it right away." : "This closes all " + g.Procs.Count + " of its processes right away.") + " Anything you haven't saved in it will be lost." + (g.IsWindows ? "\n\nIt came with Windows, so part of your desktop may stop working until you restart." : ""), "End app")) return;
-            string r = Actions.End(g); if (r == null) Ended(g.Name); Say(r ?? g.Title + " ended. That frees about " + Fmt.Bytes(g.Ram) + " of RAM" + (g.Vram > 1 << 20 ? " and " + Fmt.Bytes(g.Vram) + " of VRAM." : "."), r != null); Refresh();
+end.Enabled = false; Say("Ending " + g.Title + "...", false);
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                string r; try { r = Actions.End(g); } catch (Exception x) { Program.Log(x); r = "Couldn't end " + g.Title + ": " + x.Message; } if (r != null) Program.Log(new Exception(r));
+                try { BeginInvoke((Action)(() => { end.Enabled = true; if (r == null) { LastEnded = g.Name; EndedAt = DateTime.Now; Ended(g.Name); Say(g.Title + " ended. That frees about " + Fmt.Bytes(g.Ram) + " of RAM" + (g.Vram > 1 << 20 ? " and " + Fmt.Bytes(g.Vram) + " of VRAM." : "."), false); } else { Say(r, true); Ask.Tell(FindForm(), g.Title + " didn't close", r); } Refresh(); })); } catch { }
+            });
         }
         void Apply()
         {
@@ -214,7 +239,7 @@ namespace VoidApp
                     ui.BeginInvoke((Action)(() =>
                     {
                         busy(false); if (err != null) { say("Windows didn't accept the internet setting: " + err, true); return; }
-                        var n = new AppRule(); n.Exe = r.Exe; n.Title = r.Title; n.Path = r.Path; n.CapMB = r.CapMB; n.ReserveMB = r.ReserveMB; n.Cpu = r.Cpu; n.Net = wanted; n.UpKbps = kbps; rules.Set(n); say(done, false);
+                        var n = new AppRule(); n.Exe = r.Exe; n.Title = r.Title; n.Path = r.Path; n.CapMB = r.CapMB; n.ReserveMB = r.ReserveMB; n.Cpu = r.Cpu; n.Net = wanted; n.UpKbps = kbps; rules.Set(n); say(Actions.NeedsRestart && (wanted == "High" || wanted == "Limit") ? "Saved. Restart your PC once so Windows starts using per-app internet settings." : done, false);
                     }));
                 }
                 catch { }
@@ -224,8 +249,8 @@ namespace VoidApp
         {
             base.OnLayout(e); if (Rules == null) return; int m = Ui.S(18), w = Width - 2 * m, y = Ui.S(72 + 88), half = (w - Ui.S(8)) / 2;
             if (app != null && app.IsProtected) { where.SetBounds(m, y + Ui.S(84), w, Ui.S(34)); return; }
-            end.SetBounds(m, y, half, Ui.S(36)); pause.SetBounds(m + half + Ui.S(8), y, half, Ui.S(36)); y += Ui.S(50); cap.SetBounds(m, y, w, Ui.S(38)); y += Ui.S(44); keep.SetBounds(m, y, w, Ui.S(38)); y += Ui.S(68);
-            cpu.SetBounds(m, y, w, Ui.S(32)); y += Ui.S(60); net.SetBounds(m, y, w, Ui.S(32)); y += Ui.S(40); up.SetBounds(m, y, w, Ui.S(38)); y += Ui.S(46); int by = Math.Max(y, Math.Min(Height - Ui.S(50), y + Ui.S(6))); apply.SetBounds(m, by, half, Ui.S(36)); where.SetBounds(m + half + Ui.S(8), by, half, Ui.S(36));
+            end.SetBounds(m, y, half, Ui.S(36)); pause.SetBounds(m + half + Ui.S(8), y, half, Ui.S(36)); y += Ui.S(46); int rw = Ui.S(58), rh = Ui.S(24); resetRam.SetBounds(m + w - rw, y, rw, rh); y += Ui.S(28); cap.SetBounds(m, y, w, Ui.S(38)); y += Ui.S(41); keep.SetBounds(m, y, w, Ui.S(38)); y += Ui.S(62);
+            cpu.SetBounds(m, y, w, Ui.S(32)); y += Ui.S(40); resetNet.SetBounds(m + w - rw, y, rw, rh); y += Ui.S(28); net.SetBounds(m, y, w, Ui.S(32)); y += Ui.S(38); up.SetBounds(m, y, w, Ui.S(38)); y += Ui.S(46); int by = Math.Max(y, Math.Min(Height - Ui.S(50), y + Ui.S(6))); apply.SetBounds(m, by, half, Ui.S(36)); where.SetBounds(m + half + Ui.S(8), by, half, Ui.S(36));
         }
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -236,7 +261,8 @@ namespace VoidApp
             var k = new[] { "CPU", "RAM", "Disk", "GPU", "VRAM", "Internet" }; var v = new[] { Fmt.Pct(app.Cpu), Fmt.Bytes(app.Ram), Fmt.DiskRate(app.Disk), Fmt.Pct(app.Gpu), Fmt.Bytes(app.Vram), Fmt.Rate(app.Net) }; var c = new[] { Ui.Cpu, Ui.Ram, Ui.Disk, Ui.Gpu, Ui.Vram, Ui.Net };
             for (int i = 0; i < 6; i++) { float x = m + (i % 3) * (w / 3f), y = Ui.S(68) + (i / 3) * Ui.S(43); Ui.T(g, k[i], Ui.F(12.5), c[i], x, y, w / 3f, Ui.S(17), 0); Ui.T(g, v[i], Ui.F(16, true), Ui.Text, x, y + Ui.S(16), w / 3f, Ui.S(22), 0); }
             if (app.IsProtected) { Ui.T(g, app.Name == "Void.exe" ? "This is the app you're using." : "Windows needs this to run. Ending or limiting it could crash your PC, so Void only shows it.", Ui.F(14), Ui.Dim, new RectangleF(m, Ui.S(162), w, Ui.S(70)), 0, true); return; }
-            Ui.T(g, "CPU priority", Ui.F(13), Ui.Dim, m, cpu.Top - Ui.S(21), w, Ui.S(18), 0); Ui.T(g, "Internet", Ui.F(13), Ui.Dim, m, net.Top - Ui.S(21), w, Ui.S(18), 0);
+            Color sc; string st = RamState(out sc); Ui.T(g, "RAM", Ui.F(14, true), Ui.Text, m, resetRam.Top, w, resetRam.Height, 0); Ui.T(g, st, Ui.F(13), sc, m + Ui.S(42), resetRam.Top, w - Ui.S(108), resetRam.Height, 0);
+            Ui.T(g, "CPU priority", Ui.F(14, true), Ui.Text, m, cpu.Top - Ui.S(23), w, Ui.S(20), 0); st = NetState(out sc); Ui.T(g, "Internet", Ui.F(14, true), Ui.Text, m, resetNet.Top, w, resetNet.Height, 0); Ui.T(g, st, Ui.F(13), sc, m + Ui.S(66), resetNet.Top, w - Ui.S(132), resetNet.Height, 0);
             string note = net.Index == 1 ? "Marks its traffic as urgent. Your router has to support QoS for it to matter." : net.Index == 3 ? "Uses Windows Firewall. Blocks this app completely." : net.Index == 0 ? "Limits you save apply again whenever this app opens and Void is running." : null;
             if (note != null) Ui.T(g, note, Ui.F(13), Ui.Dim, new RectangleF(m, net.Bottom + Ui.S(6), w, Ui.S(40)), 0, true);
         }
@@ -248,7 +274,7 @@ namespace VoidApp
         readonly Nav nav = new Nav(); readonly Hud hud = new Hud(); readonly OrbitView orbit = new OrbitView(); readonly Inspector insp = new Inspector(); readonly HardwareView hw = new HardwareView();
         readonly Segments metric = new Segments("RAM", "VRAM", "CPU", "GPU", "Internet"), scope = new Segments("My apps", "Everything"); readonly Grid apps = new Grid(), start = new Grid(), serv = new Grid(), ruleGrid = new Grid();
         readonly TextBox find = new TextBox(), findServ = new TextBox(); readonly Btn run = new Btn("Run a command"); readonly NotifyIcon tray = new NotifyIcon();
-        readonly Btn stOn = new Btn("Turn off"), stDel = new Btn("Remove"), svStart = new Btn("Start"), svStop = new Btn("Stop"), svRe = new Btn("Restart"), ruClear = new Btn("Clear limits"), upd = new Btn("Check for updates"); readonly List<Toggle> toggles = new List<Toggle>();
+        readonly Btn stOn = new Btn("Turn off"), stDel = new Btn("Remove"), svStart = new Btn("Start"), svStop = new Btn("Stop"), svRe = new Btn("Restart"), ruClear = new Btn("Clear limits"), upd = new Btn("Check for updates"); readonly List<Toggle> toggles = new List<Toggle>(); readonly HotkeyBox hot = new HotkeyBox(); string hotProblem;
         string status = ""; bool statusBad; DateTime statusAt; string selected; List<ServiceItem> services = new List<ServiceItem>(); bool polling, servBusy;
         static readonly string[] Pages = { "Orbit", "Apps", "Hardware", "Startup", "Services", "Rules", "Settings" };
 
@@ -265,19 +291,33 @@ namespace VoidApp
             Hint(find, "Search apps"); Hint(findServ, "Search services"); find.AccessibleName = "Search apps"; findServ.AccessibleName = "Search services"; find.TextChanged += (o, e) => FillApps(); findServ.TextChanged += (o, e) => FillServices();
             run.Click += (o, e) => RunCommand(); upd.Click += (o, e) => CheckUpdate(); stOn.Click += (o, e) => StartupToggle(); stDel.Click += (o, e) => StartupRemove(); svStart.Click += (o, e) => Service(false, true); svStop.Click += (o, e) => Service(true, false); svRe.Click += (o, e) => Service(true, true);
             ruClear.Click += (o, e) => { var r = ruleGrid.Selected as AppRule; if (r == null) return; var n = new AppRule(); n.Exe = r.Exe; n.Title = r.Title; n.Path = r.Path; ruClear.Enabled = false; Inspector.Save(rules, n, this, (s, b) => { Say(s, b); FillRules(); }, b => { }); insp.Show(null); sampler.Refresh(); };
-            Controls.AddRange(new Control[] { nav, hud, metric, orbit, scope, find, apps, insp, hw, start, stOn, stDel, serv, findServ, svStart, svStop, svRe, ruleGrid, ruClear, run, upd }); foreach (Toggle t in toggles) Controls.Add(t);
+            Controls.AddRange(new Control[] { nav, hud, metric, orbit, scope, find, apps, insp, hw, start, stOn, stDel, serv, findServ, svStart, svStop, svRe, ruleGrid, ruClear, run, upd, hot }); foreach (Toggle t in toggles) Controls.Add(t);
             tray.Icon = Icon; tray.Text = "Void"; var cm = new ContextMenuStrip(); cm.Items.Add("Open Void", null, (o, e) => Reveal()); cm.Items.Add("Quit", null, (o, e) => { quitting = true; Close(); }); tray.ContextMenuStrip = cm; tray.DoubleClick += (o, e) => Reveal(); tray.Visible = cfg.CloseToTray || hidden;
             sampler.Updated += s => { try { if (IsHandleCreated && !IsDisposed) BeginInvoke((Action)(() => OnSample(s))); } catch { } };
             var warm = new Thread(() => { Hardware.Load(); }); warm.IsBackground = true; warm.SetApartmentState(ApartmentState.STA); warm.Start();
             IntPtr make = Handle; sampler.Start(); Page();
         }
-        protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Ui.DarkTitle(this); }
-        bool once; protected override void SetVisibleCore(bool v) { if (startHidden && !once) { once = true; base.SetVisibleCore(false); return; } base.SetVisibleCore(v); }
-        public void Reveal() { Show(); if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal; Activate(); Native.SetForegroundWindow(Handle); Motion(); }
+        protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Ui.DarkTitle(this); if (!Bind(cfg.Hotkey)) hotProblem = HotkeyBox.Keys2(cfg.Hotkey) + " is already used by another app. Choose different keys in Settings."; }
+        const int HotId = 1;
+        bool Bind(int v)
+        {
+            Native.UnregisterHotKey(Handle, HotId); uint m = 0x4000; if ((v & (int)Keys.Alt) != 0) m |= 1; if ((v & (int)Keys.Control) != 0) m |= 2; if ((v & (int)Keys.Shift) != 0) m |= 4; // 0x4000: holding the keys counts once
+            return Native.RegisterHotKey(Handle, HotId, m, (uint)(v & 0xFFFF));
+        }
+        protected override void WndProc(ref Message m) { if (m.Msg == 0x312 && m.WParam.ToInt64() == HotId) { Flip(); return; } base.WndProc(ref m); }
+        // In front: hide. Hidden, minimised or behind something: bring it up.
+        void Flip()
+        {
+            bool front = Visible && WindowState != FormWindowState.Minimized && ActiveForm != null; if (!front) { Reveal(); return; }
+            if (ActiveForm != this) return; // a question is open
+            tray.Visible = true; Hide(); Motion();
+        }
+        bool once; protected override void SetVisibleCore(bool v) { if (startHidden && !once) { once = true; sampler.Idle = true; base.SetVisibleCore(false); return; } base.SetVisibleCore(v); }
+        public void Reveal() { Show(); tray.Visible = cfg.CloseToTray || startHidden; if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal; Activate(); Native.SetForegroundWindow(Handle); Motion(); }
         protected override void OnActivated(EventArgs e) { base.OnActivated(e); Motion(); }
         protected override void OnDeactivate(EventArgs e) { base.OnDeactivate(e); Motion(); }
         // The orbit only moves while you're looking at it, so Void stays light when a game is in front.
-        void Motion() { orbit.Animate(nav.Index == 0 && Visible && WindowState != FormWindowState.Minimized && ActiveForm != null); }
+        void Motion() { sampler.Idle = !Visible || WindowState == FormWindowState.Minimized; orbit.Animate(nav.Index == 0 && Visible && WindowState != FormWindowState.Minimized && ActiveForm != null); }
         protected override void OnFormClosing(FormClosingEventArgs e) { if (cfg.CloseToTray && !quitting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); tray.Visible = true; Motion(); return; } tray.Visible = false; sampler.Stop(); base.OnFormClosing(e); }
 
         public void Say(string s, bool bad) { status = s; statusBad = bad; statusAt = DateTime.Now; Invalidate(); }
@@ -286,9 +326,14 @@ namespace VoidApp
 
         void OnSample(Snapshot s)
         {
-            snap = s; hud.S = s; hw.S = s; hist.Add("cpu", s.Cpu); hist.Add("ram", 100.0 * s.RamUsed / Math.Max(1, s.RamTotal)); hist.Add("gpu", s.Gpu); hist.Add("vram", s.VramTotal > 0 ? 100.0 * s.VramUsed / s.VramTotal : 0); hist.Add("net", s.Down); hist.Add("disk", s.Disk);
+            if (snap == null) Invalidate(); snap = s; orbit.Track(s); if (hotProblem != null) { Say(hotProblem, true); hotProblem = null; } hud.S = s; hw.S = s; hist.Add("cpu", s.Cpu); hist.Add("ram", 100.0 * s.RamUsed / Math.Max(1, s.RamTotal)); hist.Add("gpu", s.Gpu); hist.Add("vram", s.VramTotal > 0 ? 100.0 * s.VramUsed / s.VramTotal : 0); hist.Add("net", s.Down); hist.Add("disk", s.Disk);
             insp.Init(s.RamTotal); if (s.Enforcement != null) Say(s.Enforcement, true); if (status != "" && (DateTime.Now - statusAt).TotalSeconds > 9) { status = ""; Invalidate(); }
             if (!Visible || WindowState == FormWindowState.Minimized) return;
+            if (insp.LastEnded != null)
+            {
+                double ago = (DateTime.Now - insp.EndedAt).TotalSeconds; AppGroup back = ago > 1.5 ? s.Apps.Find(g => g.Name == insp.LastEnded) : null;
+                if (back != null) Say(back.Title + " closed, then something opened it again. End its launcher first, or stop its service on the Services page.", true); if (back != null || ago > 12) insp.LastEnded = null;
+            }
             hud.Invalidate(); if (nav.Index == 0) Metric(); if (nav.Index == 1) FillApps();
             if (nav.Index < 2 && selected != null) { AppGroup g = s.Apps.Find(x => x.Name == selected); if (g == null) Pick(null); else insp.Show(g); }
             if (nav.Index == 2) PollHardware();
@@ -303,7 +348,7 @@ namespace VoidApp
         void BuildGrids()
         {
             Func<object, AppGroup> A = o => (AppGroup)o; apps.Key = o => A(o).Name; apps.Icon = o => A(o).Icon; apps.Faded = o => A(o).Suspended; apps.Empty = "No apps match your search.";
-            apps.Cols.Add(new Col("App", 3.1, o => A(o).Title + (A(o).Procs.Count > 1 ? " (" + A(o).Procs.Count + ")" : "") + (A(o).Suspended ? ", frozen" : "")));
+            apps.Cols.Add(new Col("App", 2.6, o => A(o).Title + (A(o).Procs.Count > 1 ? " (" + A(o).Procs.Count + ")" : "") + (A(o).Suspended ? ", frozen" : "")));
             Action<string, double, Func<AppGroup, string>, Func<AppGroup, double>, Func<AppGroup, double>, Color> num = (t, w, x, v, h, c) => { var k = new Col(t, w, o => x(A(o))); k.Right = true; k.Sort = o => v(A(o)); k.Heat = o => h(A(o)); k.Color = c; apps.Cols.Add(k); };
             num("CPU", 1, g => Fmt.Pct(g.Cpu), g => g.Cpu, g => g.Cpu / 50, Ui.Cpu); num("RAM", 1.1, g => Fmt.Bytes(g.Ram), g => g.Ram, g => snap == null ? 0 : 4.0 * g.Ram / Math.Max(1, snap.RamTotal), Ui.Ram); num("GPU", 1, g => Fmt.Pct(g.Gpu), g => g.Gpu, g => g.Gpu / 80, Ui.Gpu);
             num("VRAM", 1.1, g => Fmt.Bytes(g.Vram), g => g.Vram, g => snap == null || snap.VramTotal == 0 ? 0 : 2.0 * g.Vram / snap.VramTotal, Ui.Vram); num("Disk", 1.1, g => Fmt.DiskRate(g.Disk), g => g.Disk, g => g.Disk / 2e8, Ui.Disk); num("Internet", 1.2, g => Fmt.Rate(g.Net), g => g.Net, g => g.Net / 6e6, Ui.Net);
@@ -320,7 +365,10 @@ namespace VoidApp
         {
             var a = new Toggle("Open Void instead of Task Manager", "Ctrl+Shift+Esc and the taskbar menu will open Void. Void copies itself to Program Files first, so moving this file later won't break the shortcut. Turn this off before you uninstall."); a.On = Integration.ReplacesTaskManager; a.Change = v => Did(Integration.ReplaceTaskManager(v), v ? "Ctrl+Shift+Esc now opens Void." : "Task Manager is back on Ctrl+Shift+Esc.");
             var b = new Toggle("Start with Windows", "Void starts hidden near the clock when you sign in, so your saved RAM and CPU limits always apply."); b.On = Integration.StartsWithWindows; b.Change = v => Did(Integration.StartWithWindows(v), v ? "Void will start when you sign in." : "Void won't start by itself any more.");
-            var c = new Toggle("Keep running when closed", "Closing the window hides Void near the clock instead of quitting it."); c.On = cfg.CloseToTray; c.Change = v => { cfg.CloseToTray = v; lock (cfg) cfg.Save(); tray.Visible = v; return true; }; toggles.Add(a); toggles.Add(b); toggles.Add(c);
+            var m = new Toggle("Moving black hole", "Turn this off for a still picture. The motion only runs while Orbit is open and in front."); m.On = orbit.Moving = cfg.Motion; m.Change = v => { cfg.Motion = orbit.Moving = v; lock (cfg) cfg.Save(); return true; };
+            hot.Value = cfg.Hotkey; hot.Complain = t => Say(t, true); hot.Listening = v => { if (v) { Native.UnregisterHotKey(Handle, HotId); Say("Press the keys you want, or Esc to cancel.", false); } else Bind(cfg.Hotkey); };
+            hot.Change = v => { if (!Bind(v)) { Bind(cfg.Hotkey); Say(HotkeyBox.Keys2(v) + " is already used by Windows or another app, so your shortcut is still " + HotkeyBox.Keys2(cfg.Hotkey) + ".", true); return false; } cfg.Hotkey = v; lock (cfg) cfg.Save(); Say(HotkeyBox.Keys2(v) + " now opens and closes Void.", false); return true; };
+            var c = new Toggle("Keep running when closed", "Closing the window hides Void near the clock instead of quitting, so your shortcut can open it again."); c.On = cfg.CloseToTray; c.Change = v => { cfg.CloseToTray = v; lock (cfg) cfg.Save(); tray.Visible = v; return true; }; toggles.Add(a); toggles.Add(b); toggles.Add(c); toggles.Add(m);
         }
         bool Did(string err, string ok) { Say(err ?? ok, err != null); return err == null; }
 
@@ -382,7 +430,7 @@ namespace VoidApp
 
         void Page()
         {
-            int p = nav.Index; SuspendLayout(); Do(p == 0, orbit, metric); Do(p == 1, apps, scope, find); Do(p < 2, insp); Do(p == 2, hw); Do(p == 3, start, stOn, stDel); Do(p == 4, serv, findServ, svStart, svStop, svRe); Do(p == 5, ruleGrid, ruClear); Do(p == 6, upd); foreach (Toggle t in toggles) t.Visible = p == 6; ResumeLayout(); Place(); Motion(); Invalidate();
+            int p = nav.Index; SuspendLayout(); Do(p == 0, orbit, metric); Do(p == 1, apps, scope, find); Do(p < 2, insp); Do(p == 2, hw); Do(p == 3, start, stOn, stDel); Do(p == 4, serv, findServ, svStart, svStop, svRe); Do(p == 5, ruleGrid, ruClear); Do(p == 6, upd, hot); foreach (Toggle t in toggles) t.Visible = p == 6; ResumeLayout(); Place(); Motion(); Invalidate();
             if (p == 1) FillApps(); if (p == 2) PollHardware(); if (p == 3) FillStartup(); if (p == 4) LoadServices(); if (p == 5) FillRules(); if (snap != null && p == 0) Metric();
         }
         static void Do(bool v, params Control[] cs) { foreach (Control c in cs) c.Visible = v; }
@@ -396,13 +444,14 @@ namespace VoidApp
             find.SetBounds(x + Ui.S(12), y + Ui.S(3), Ui.S(230), Ui.S(30)); scope.SetBounds(W - iw - Ui.S(222), y, Ui.S(206), Ui.S(32)); int t = y + Ui.S(42); apps.SetBounds(x + Ui.S(2), t, cw - Ui.S(10), b - t); hw.SetBounds(x + Ui.S(16), hh + Ui.S(6), W - x - Ui.S(24), b - hh - Ui.S(6));
             int lt = y + Ui.S(66), bw = Ui.S(112); start.SetBounds(x + Ui.S(6), lt, W - x - Ui.S(14), b - lt); stDel.SetBounds(r - bw, y + Ui.S(8), bw, Ui.S(36)); stOn.SetBounds(r - 2 * bw - Ui.S(8), y + Ui.S(8), bw, Ui.S(36));
             serv.SetBounds(x + Ui.S(6), lt, W - x - Ui.S(14), b - lt); svRe.SetBounds(r - bw, y + Ui.S(8), bw, Ui.S(36)); svStop.SetBounds(r - 2 * bw - Ui.S(8), y + Ui.S(8), bw, Ui.S(36)); svStart.SetBounds(r - 3 * bw - Ui.S(16), y + Ui.S(8), bw, Ui.S(36)); findServ.SetBounds(r - 3 * bw - Ui.S(250), y + Ui.S(11), Ui.S(218), Ui.S(30));
-            ruleGrid.SetBounds(x + Ui.S(6), lt, W - x - Ui.S(14), b - lt); ruClear.SetBounds(r - Ui.S(130), y + Ui.S(8), Ui.S(130), Ui.S(36)); int ty = y + Ui.S(74); foreach (Toggle g in toggles) { g.SetBounds(x + Ui.S(16), ty, W - x - Ui.S(40), Ui.S(84)); ty += Ui.S(98); } upd.SetBounds(x + Ui.S(16), ty + Ui.S(6), Ui.S(170), Ui.S(36));
+            ruleGrid.SetBounds(x + Ui.S(6), lt, W - x - Ui.S(14), b - lt); ruClear.SetBounds(r - Ui.S(130), y + Ui.S(8), Ui.S(130), Ui.S(36)); int ty = y + Ui.S(48); hot.SetBounds(x + Ui.S(16), ty, Ui.S(190), Ui.S(36)); ty += Ui.S(58); foreach (Toggle g in toggles) { g.SetBounds(x + Ui.S(16), ty, W - x - Ui.S(40), Ui.S(70)); ty += Ui.S(80); } upd.SetBounds(x + Ui.S(16), ty + Ui.S(6), Ui.S(170), Ui.S(36));
         }
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics; Ui.Q(g); int p = nav.Index, x = X0 + Ui.S(16), y = Ui.S(74 + 12);
             string[] heads = { null, null, null, "Startup apps", "Services", "Saved limits", "Settings" }, notes = { null, null, null, "What launches when you sign in.", "Background parts of Windows and apps.", "Applied each time the app opens. Double-click one to change it.", null };
             if (heads[p] != null) { Ui.T(g, heads[p], Ui.F(24, true), Ui.Text, x, y, Ui.S(420), Ui.S(32), 0); if (notes[p] != null) Ui.T(g, notes[p], Ui.F(14), Ui.Dim, x, y + Ui.S(32), Ui.S(p == 4 ? 330 : 520), Ui.S(20), 0); }
+            if (p == 6) { Ui.T(g, "Shortcut", Ui.F(16, true), Ui.Text, hot.Right + Ui.S(16), hot.Top - Ui.S(2), Ui.S(300), Ui.S(20), 0); Ui.T(g, "Opens and closes Void, even from inside a game. Click the box to change it. Void has to be running.", Ui.F(13.5), Ui.Dim, hot.Right + Ui.S(16), hot.Top + Ui.S(18), ClientSize.Width - hot.Right - Ui.S(30), Ui.S(20), 0); }
             if (p == 6) Ui.T(g, "You have version " + Updater.Current.ToString(3) + ".", Ui.F(14), Ui.Dim, upd.Right + Ui.S(14), upd.Top, Ui.S(300), upd.Height, 0);
             string s = status != "" ? status : snap == null ? "Reading your apps..." : snap.Apps.Count + " apps, " + snap.ProcCount + " processes"; int right = ClientSize.Width - (p < 2 ? Ui.S(316) : 0) - Ui.S(12);
             Ui.T(g, s, Ui.F(13.5), status != "" ? statusBad ? Ui.Hot : Ui.Text : Ui.Dim, x, ClientSize.Height - Ui.S(29), right - x, Ui.S(26), 0);

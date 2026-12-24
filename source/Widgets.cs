@@ -164,6 +164,34 @@ namespace VoidApp
         }
     }
 
+    // Click it, press the new keys, done.
+    class HotkeyBox : Selectable
+    {
+        public int Value; public Func<int, bool> Change; public Action<bool> Listening; public Action<string> Complain; bool on;
+        public HotkeyBox() { AccessibleName = "Shortcut that opens and closes Void"; AccessibleRole = AccessibleRole.HotkeyField; }
+        public static string Keys2(int v)
+        {
+            Keys k = (Keys)(v & 0xFFFF); string s = ((v & (int)Keys.Control) != 0 ? "Ctrl + " : "") + ((v & (int)Keys.Alt) != 0 ? "Alt + " : "") + ((v & (int)Keys.Shift) != 0 ? "Shift + " : "");
+            string n = k.ToString(); if (k >= Keys.D0 && k <= Keys.D9) n = n.Substring(1); if (k == Keys.Oemtilde) n = "`"; return s + n;
+        }
+        void Listen(bool v) { if (on == v) return; on = v; if (Listening != null) Listening(v); Invalidate(); }
+        protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); Listen(!on); }
+        protected override void OnLostFocus(EventArgs e) { Listen(false); base.OnLostFocus(e); }
+        protected override bool ProcessCmdKey(ref Message m, Keys d)
+        {
+            Keys k = d & Keys.KeyCode; if (!on) { if (k == Keys.Enter || k == Keys.Space) { Listen(true); return true; } return base.ProcessCmdKey(ref m, d); }
+            if (d == Keys.Escape) { Listen(false); return true; }
+            if (k == Keys.ShiftKey || k == Keys.ControlKey || k == Keys.Menu || k == Keys.LWin || k == Keys.RWin || k == Keys.None) return true;
+            bool fn = k >= Keys.F1 && k <= Keys.F24; if (!fn && (d & (Keys.Control | Keys.Alt)) == 0) { Complain("Use an F key, or hold Ctrl or Alt with another key. Otherwise typing would open Void."); return true; }
+            int was = Value; Value = (int)d; Listen(false); if (!Change((int)d)) Value = was; Invalidate(); return true;
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics; g.Clear(Parent.BackColor); Ui.Q(g); var r = new RectangleF(1, 1, Width - 3, Height - 3); Ui.Fill(g, on ? Ui.Gpu : Hover ? Ui.Mix(Ui.Raised, Color.White, 0.13) : Ui.Raised, r, Ui.S(5)); if (Focused) Ui.Stroke(g, Ui.Text, r, Ui.S(5), 1.5f * Ui.K);
+            Ui.T(g, on ? "Press the new keys" : Keys2(Value), Ui.F(14, true), on ? Ui.Deep : Ui.Text, r, 1, false);
+        }
+    }
+
     abstract class ScrollView : Selectable
     {
         protected int Top0, Offset, Content; bool drag; int dragY, dragOff;
@@ -225,7 +253,7 @@ namespace VoidApp
         }
         protected override void OnPaint(PaintEventArgs e)
         {
-            Graphics g = e.Graphics; g.Clear(Ui.Deep); Ui.Q(g); var x = Edges(); int pad = Ui.S(10);
+            Graphics g = e.Graphics; g.Clear(Ui.Deep); Ui.Q(g); var x = Edges(); int pad = Ui.S(Width < Ui.S(640) ? 5 : 10);
             for (int i = Math.Max(0, Offset / RowH); i < rows.Count && i * RowH < Offset + ViewH; i++)
             {
                 object o = rows[i]; float y = Top0 + i * RowH - Offset; bool sel = Key(o) == SelectedKey, dim = Faded != null && Faded(o);
@@ -274,6 +302,7 @@ namespace VoidApp
             Shown += (o, e) => { if (input) box.Focus(); else no.Focus(); };
         }
         protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Ui.DarkTitle(this); }
+        public static void Tell(IWin32Window o, string title, string body) { using (var a = new Ask(title, body, "OK", false, false)) { foreach (Control c in a.Controls) if (c is Btn && c.Text == "Cancel") c.Visible = false; a.ShowDialog(o); } }
         public static bool Confirm(IWin32Window o, string title, string body, string ok) { using (var a = new Ask(title, body, ok, true, false)) return a.ShowDialog(o) == DialogResult.OK; }
         public static string Input(IWin32Window o, string title, string body, string ok) { using (var a = new Ask(title, body, ok, false, true)) return a.ShowDialog(o) == DialogResult.OK ? a.box.Text.Trim() : null; }
     }

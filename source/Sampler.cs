@@ -177,7 +177,9 @@ namespace VoidApp
         readonly double baseMhz;
         readonly string winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows) + "\\";
         public event Action<Snapshot> Updated;
-        public Rules Rules; volatile bool stop;
+        public Rules Rules; volatile bool stop; bool idle;
+        // While Void is hidden it only does what saved limits need: fewer readings, no graphics counters.
+        public bool Idle { get { return idle; } set { if (idle == value) return; idle = value; if (!value) wake.Set(); } }
         readonly AutoResetEvent wake = new AutoResetEvent(false);
         public Snapshot Last;
 
@@ -210,7 +212,7 @@ namespace VoidApp
                     Action<Snapshot> u = Updated; if (u != null) u(s);
                 }
                 catch (Exception e) { Program.Log(e); }
-                wake.WaitOne(1000);
+                wake.WaitOne(idle ? 2500 : 1000);
             }
         }
 
@@ -229,7 +231,7 @@ namespace VoidApp
             var mem = new Native.MemStatus(); mem.Length = 64; Native.GlobalMemoryStatusEx(ref mem);
             s.RamTotal = (long)mem.TotalPhys; s.RamUsed = (long)(mem.TotalPhys - mem.AvailPhys);
 
-            pdh.Collect();
+            if (!idle) pdh.Collect();
             var vram = new Dictionary<int, double>(); var gpu = new Dictionary<int, double>();
             var perEngine = new Dictionary<string, double>(); var total = new Dictionary<string, double>();
             foreach (var kv in pdh.Read(cDed)) { int pid = PidOf(kv.Key); if (pid < 0) continue; double v; vram.TryGetValue(pid, out v); vram[pid] = v + kv.Value; }

@@ -28,7 +28,8 @@ namespace VoidApp
     {
         public List<AppRule> Rules = new List<AppRule>();
         public List<RemovedStartup> Removed = new List<RemovedStartup>();
-        public bool CloseToTray;
+        public bool CloseToTray, Motion = true;
+        public int Hotkey = 0x10000 | 0x76; // Shift + F7
 
         public static string Dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Void");
         static string File1 { get { return System.IO.Path.Combine(Dir, "settings.xml"); } }
@@ -51,7 +52,7 @@ namespace VoidApp
     class Rules
     {
         readonly Config cfg;
-        class Done { public long Min = -1, Max = -1; public string Cpu; }
+        class Done { public bool Bad; public long Min = -1, Max = -1; public string Cpu; }
         readonly Dictionary<long, Done> done = new Dictionary<long, Done>();
         public Rules(Config c) { cfg = c; }
         public AppRule Find(string exe)
@@ -78,7 +79,9 @@ namespace VoidApp
             return floor + (sum > 0 ? (long)(free * ((double)ws / sum)) : free / Math.Max(1, n));
         }
 
-        public string Enforce(Snapshot s)
+        public bool Refused(AppGroup g) { lock (done) foreach (Proc p in g.Procs) { Done d; if (done.TryGetValue(Key(p), out d) && d.Bad) return true; } return false; }
+        public string Enforce(Snapshot s) { lock (done) return EnforceCore(s); }
+        string EnforceCore(Snapshot s)
         {
             string problem = null; var live = new HashSet<long>();
             foreach (AppGroup g in s.Apps)
@@ -99,7 +102,7 @@ namespace VoidApp
                     if (min > 0 && max > 0) min = Math.Min(min, max - (1 << 20)); if (min < 0) min = 0;
                     if (Moved(d.Min, min) || Moved(d.Max, max))
                     {
-                        if (!Actions.SetRam(p, min, max)) problem = g.Title + ": Windows refused the RAM setting" + (res > 0 ? ". There may not be enough free RAM to keep that much for it" : "") + ".";
+                        d.Bad = !Actions.SetRam(p, min, max); if (d.Bad) problem = g.Title + ": Windows refused the RAM setting" + (res > 0 ? ". There may not be enough free RAM to keep that much for it" : "") + ".";
                         d.Min = min; d.Max = max;
                     }
                     if (d.Cpu != cpu) { cpuDue = true; d.Cpu = cpu; }
