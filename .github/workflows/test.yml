@@ -14,7 +14,7 @@ jobs:
         shell: cmd
         run: |
           call source\build.bat nopause
-          if not exist Void.exe exit /b 1
+          if not exist "%GITHUB_WORKSPACE%\Void.exe" exit /b 1
           exit /b 0
       - name: Build tests
         shell: cmd
