@@ -24,3 +24,5 @@ $left = @(Get-Process AAClick -ErrorAction SilentlyContinue).Count
 "INFO clicking End app in $label`: window $($c.Ri)x$($c.B), dialog shown: $isDialog, copies still running: $left of 2" | Tee-Object -Append "$PSScriptRoot\results.txt"
 Stop-Process -Name AAClick -Force -ErrorAction SilentlyContinue; Stop-Process $p -Force -ErrorAction SilentlyContinue; Start-Sleep 2
 if (Test-Path "$env:APPDATA\Void\log.txt") { Get-Content "$env:APPDATA\Void\log.txt" -TotalCount 14 | ForEach-Object { "LOG $label $_" } | Tee-Object -Append "$PSScriptRoot\results.txt" }
+if (-not $isDialog -or $left -ne 0) { exit 1 }
+exit 0

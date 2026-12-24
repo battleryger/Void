@@ -34,7 +34,8 @@ namespace VoidApp
                 AppDomain.CurrentDomain.UnhandledException += (o, e) => Log(e.ExceptionObject as Exception ?? new Exception("unknown"));
                 using (Graphics g = Graphics.FromHwnd(IntPtr.Zero)) Ui.K = g.DpiX / 96f;
                 try { Native.EnablePrivileges(); } catch (Exception e) { Log(e); }
-                var f = new MainForm(Array.IndexOf(args, "--tray") >= 0); if (updated) f.Say("Void is now version " + Updater.Current.ToString(3) + ".", false);
+                MainForm f = null; Application.ThreadException += (o, e) => { if (f != null) f.Say("That didn't work: " + e.Exception.Message, true); };
+                f = new MainForm(Array.IndexOf(args, "--tray") >= 0); if (updated) f.Say("Void is now version " + Updater.Current.ToString(3) + ".", false);
                 var t = new Thread(() => { try { while (show.WaitOne()) f.BeginInvoke((Action)f.Reveal); } catch { } }); t.IsBackground = true; t.Start();
                 Application.Run(f);
             }
@@ -347,7 +348,7 @@ end.Enabled = false; Say("Ending " + g.Title + "...", false);
         void BuildGrids()
         {
             Func<object, AppGroup> A = o => (AppGroup)o; apps.Key = o => A(o).Name; apps.Icon = o => A(o).Icon; apps.Faded = o => A(o).Suspended; apps.Empty = "No apps match your search.";
-            apps.Cols.Add(new Col("App", 3.1, o => A(o).Title + (A(o).Procs.Count > 1 ? " (" + A(o).Procs.Count + ")" : "") + (A(o).Suspended ? ", frozen" : "")));
+            apps.Cols.Add(new Col("App", 2.6, o => A(o).Title + (A(o).Procs.Count > 1 ? " (" + A(o).Procs.Count + ")" : "") + (A(o).Suspended ? ", frozen" : "")));
             Action<string, double, Func<AppGroup, string>, Func<AppGroup, double>, Func<AppGroup, double>, Color> num = (t, w, x, v, h, c) => { var k = new Col(t, w, o => x(A(o))); k.Right = true; k.Sort = o => v(A(o)); k.Heat = o => h(A(o)); k.Color = c; apps.Cols.Add(k); };
             num("CPU", 1, g => Fmt.Pct(g.Cpu), g => g.Cpu, g => g.Cpu / 50, Ui.Cpu); num("RAM", 1.1, g => Fmt.Bytes(g.Ram), g => g.Ram, g => snap == null ? 0 : 4.0 * g.Ram / Math.Max(1, snap.RamTotal), Ui.Ram); num("GPU", 1, g => Fmt.Pct(g.Gpu), g => g.Gpu, g => g.Gpu / 80, Ui.Gpu);
             num("VRAM", 1.1, g => Fmt.Bytes(g.Vram), g => g.Vram, g => snap == null || snap.VramTotal == 0 ? 0 : 2.0 * g.Vram / snap.VramTotal, Ui.Vram); num("Disk", 1.1, g => Fmt.DiskRate(g.Disk), g => g.Disk, g => g.Disk / 2e8, Ui.Disk); num("Internet", 1.2, g => Fmt.Rate(g.Net), g => g.Net, g => g.Net / 6e6, Ui.Net);

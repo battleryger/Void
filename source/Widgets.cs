@@ -253,7 +253,7 @@ namespace VoidApp
         }
         protected override void OnPaint(PaintEventArgs e)
         {
-            Graphics g = e.Graphics; g.Clear(Ui.Deep); Ui.Q(g); var x = Edges(); int pad = Ui.S(10);
+            Graphics g = e.Graphics; g.Clear(Ui.Deep); Ui.Q(g); var x = Edges(); int pad = Ui.S(Width < Ui.S(640) ? 5 : 10);
             for (int i = Math.Max(0, Offset / RowH); i < rows.Count && i * RowH < Offset + ViewH; i++)
             {
                 object o = rows[i]; float y = Top0 + i * RowH - Offset; bool sel = Key(o) == SelectedKey, dim = Faded != null && Faded(o);

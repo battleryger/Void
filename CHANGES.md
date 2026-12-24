@@ -1,0 +1,7 @@
+- Shift+F7 opens and closes Void. Choose your own shortcut in Settings.
+- Fixed End app, Freeze and CPU priority, which did nothing in 1.1.0.
+- End app now checks that the app really closed, and says so if something reopened it.
+- RAM limits show whether they are holding. Internet limits work on home networks.
+- Reset buttons for each app's RAM and internet.
+- The black hole's disk flows, and the Internet view stays steady.
+- Uses almost no CPU while hidden.

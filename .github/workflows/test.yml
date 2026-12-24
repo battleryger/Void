@@ -1,9 +1,11 @@
-name: Test on Windows
+name: Test and release
 on:
   push:
+    branches: ['**']
+    tags: ['v*']
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write # only used to publish a release when a version tag is pushed
 jobs:
   test:
     runs-on: windows-latest
@@ -26,23 +28,10 @@ jobs:
         if: always()
         shell: pwsh
         run: tests\screenshot.ps1
-      - name: Click End app in the published 1.1.0
-        if: always()
-        shell: pwsh
-        run: |
-          mkdir tests\old | Out-Null
-          Invoke-WebRequest https://github.com/battleryger/Void/releases/download/v1.1.0/Void.exe -OutFile tests\old\Void.exe
-          tests\click.ps1 "$PWD\tests\old\Void.exe" old
       - name: Click End app in this version
         if: always()
         shell: pwsh
         run: tests\click.ps1 "$PWD\Void.exe" new
-      - name: Click End app in the other compiler's build
-        if: always()
-        shell: pwsh
-        run: |
-          mkdir tests\other | Out-Null; Copy-Item tests\local-build.bin tests\other\Void.exe
-          tests\click.ps1 "$PWD\tests\other\Void.exe" other
       - name: Report
         if: always()
         shell: pwsh
@@ -51,14 +40,6 @@ jobs:
         if: always()
         shell: pwsh
         run: tests\preview.ps1 orbit
-      - name: Preview click-old-2
-        if: always()
-        shell: pwsh
-        run: tests\preview.ps1 click-old-2
-      - name: Preview click-old-3
-        if: always()
-        shell: pwsh
-        run: tests\preview.ps1 click-old-3
       - name: Preview click-new-3
         if: always()
         shell: pwsh
@@ -70,3 +51,15 @@ jobs:
           path: |
             tests/*.png
             tests/results.txt
+      # Publishes the exact file that was just built and tested, and only for version tags.
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = "${{ github.ref_name }}".TrimStart('v')
+          $file = [Reflection.AssemblyName]::GetAssemblyName("$PWD\Void.exe").Version.ToString(3)
+          if ($file -ne $v) { throw "The tag says $v but Void.exe is $file" }
+          gh release create "v$v" Void.exe --title "Void $v" --notes-file CHANGES.md --latest
+          if ($LASTEXITCODE) { exit 1 }
