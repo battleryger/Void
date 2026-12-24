@@ -52,7 +52,7 @@ namespace VoidApp
     class Rules
     {
         readonly Config cfg;
-        class Done { public bool Bad, NetBad, High; public int Kbps; public IntPtr Job; public long Min = -1, Max = -1; public string Cpu; }
+        class Done { public bool Bad, NetBad, High; public int Kbps; public IntPtr Job; public DateTime Born; public long Min = -1, Max = -1; public string Cpu; }
         readonly Dictionary<long, Done> done = new Dictionary<long, Done>();
         public Rules(Config c) { cfg = c; }
         public AppRule Find(string exe)
@@ -79,9 +79,41 @@ namespace VoidApp
             return floor + (sum > 0 ? (long)(free * ((double)ws / sum)) : free / Math.Max(1, n));
         }
 
+        // An upload limit only covers connections opened after it is placed, so limited apps are caught within a fraction of a second of starting.
+        // Processes they start inherit it. Does nothing unless such a limit is saved.
+        volatile bool stop;
+        public void Watch()
+        {
+            var t = new System.Threading.Thread(() =>
+            {
+                while (!stop)
+                {
+                    var want = new List<AppRule>(); lock (cfg) foreach (AppRule r in cfg.Rules) if (r.Net == "Limit" || r.Net == "High") want.Add(r);
+                    foreach (AppRule r in want) try { Catch(r); } catch (Exception e) { Program.Log(e); }
+                    System.Threading.Thread.Sleep(want.Count > 0 ? 150 : 1000);
+                }
+            });
+            t.IsBackground = true; t.Name = "limit watch"; t.Start();
+        }
+        void Catch(AppRule r)
+        {
+            if (Actions.IsProtected(r.Exe)) return; string name = r.Exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? r.Exe.Substring(0, r.Exe.Length - 4) : r.Exe;
+            foreach (System.Diagnostics.Process x in System.Diagnostics.Process.GetProcessesByName(name))
+                using (x)
+                {
+                    var p = new Proc(); p.Pid = x.Id; p.Name = r.Exe; IntPtr h = Native.OpenProcess(Native.QUERY_LTD, false, x.Id); if (h == IntPtr.Zero) continue;
+                    long e, k, u; bool ok = Native.GetProcessTimes(h, out p.Create, out e, out k, out u); Native.CloseHandle(h); if (!ok) continue;
+                    lock (done)
+                    {
+                        if (stop) return; Done d; if (done.ContainsKey(Key(p))) continue;
+                        d = new Done(); d.Cpu = "Normal"; d.Min = d.Max = 0; d.Kbps = r.Net == "Limit" ? r.UpKbps : 0; d.High = r.Net == "High"; d.NetBad = !Actions.SetJob(p, ref d.Job, d.Kbps, d.High); d.Born = DateTime.UtcNow; done[Key(p)] = d;
+                    }
+                }
+        }
         // On exit, lift the limits that only Void maintains, so nothing is left stuck on an app.
         public void Release()
         {
+            stop = true;
             lock (done) foreach (Done d in done.Values) if (d.Job != IntPtr.Zero) { Actions.SetJob(null, ref d.Job, 0, false); Native.CloseHandle(d.Job); d.Job = IntPtr.Zero; }
         }
         public bool NetRefused(AppGroup g) { lock (done) foreach (Proc p in g.Procs) { Done d; if (done.TryGetValue(Key(p), out d) && d.NetBad) return true; } return false; }
@@ -122,7 +154,7 @@ namespace VoidApp
                 if (cpuDue) { string e = Actions.SetCpu(g, cpu); if (e != null) problem = e; }
                 if (r == null) foreach (Proc p in g.Procs) if (done[Key(p)].Job == IntPtr.Zero) done.Remove(Key(p));
             }
-            var dead = new List<long>(); foreach (long k in done.Keys) if (!live.Contains(k)) dead.Add(k);
+            var dead = new List<long>(); foreach (long k in done.Keys) if (!live.Contains(k) && (DateTime.UtcNow - done[k].Born).TotalSeconds > 6) dead.Add(k);
             foreach (long k in dead) { if (done[k].Job != IntPtr.Zero) Native.CloseHandle(done[k].Job); done.Remove(k); }
             return problem;
         }

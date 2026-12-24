@@ -1,3 +1,4 @@
 - Fixed the "Invalid class" error when limiting an app's upload or giving it priority. This now works on PCs without Windows' QoS component, and needs no restart.
+- If the app is already open when you save a limit, reopen it so all its connections follow.
 - The app panel shows how fast a limited app is really uploading.
 - Blocking an app's internet is faster and more reliable.
