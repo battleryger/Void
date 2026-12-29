@@ -44,7 +44,7 @@ namespace VoidApp
         public static List<FindData> Read(string dir, out int err)
         {
             var r = new List<FindData>(); FindData d; err = 0; IntPtr h = FindFirstFileExW(L(dir.TrimEnd('\\')) + "\\*", 1, out d, 0, IntPtr.Zero, 2);
-            if (h.ToInt64() == -1) { err = Marshal.GetLastWin32Error(); if (err == 2) err = 0; return r; }
+            if (h.ToInt64() == -1) { err = Marshal.GetLastWin32Error(); if (err == 2 || err == 3) err = 0; return r; }
             try { do { if (d.Name != "." && d.Name != "..") r.Add(d); } while (FindNextFileW(h, out d)); } finally { FindClose(h); }
             return r;
         }
@@ -54,7 +54,7 @@ namespace VoidApp
     // A folder, or a file of 1 MB and up. Smaller files are only counted, so a drive with millions of them stays light.
     class Node
     {
-        public string Name; public Node Parent; public List<Node> Kids; public bool Dir, Link, Denied, Rest; public long Size, Count, SmallSize, SmallCount;
+        public string Name; public Node Parent; public List<Node> Kids; public bool Dir, Link, Denied, Rest; public volatile bool Gone; public long Size, Count, SmallSize, SmallCount;
         public string Path { get { if (Parent == null) return Name; string p = Parent.Path; return p.EndsWith("\\") ? p + Name : p + "\\" + Name; } }
     }
 
@@ -104,8 +104,8 @@ namespace VoidApp
             lock (n) n.Kids = kids;
             Add(n, size, count); Interlocked.Add(ref Files, count); Interlocked.Add(ref Bytes, size);
         }
-        public static void Add(Node n, long size, long count) { for (; n != null; n = n.Parent) { Interlocked.Add(ref n.Size, size); Interlocked.Add(ref n.Count, count); } }
-        public static void Drop(Node n) { if (n.Parent == null) return; lock (n.Parent) { if (n.Parent.Kids == null || !n.Parent.Kids.Remove(n)) return; } Add(n.Parent, -n.Size, -n.Count); }
+        public static void Add(Node n, long size, long count) { for (; n != null; n = n.Parent) { Interlocked.Add(ref n.Size, size); Interlocked.Add(ref n.Count, count); if (n.Gone) break; } } // a scan may still be finishing inside a deleted folder; that no longer counts
+        public static void Drop(Node n) { if (n.Parent == null) return; lock (n.Parent) { if (n.Parent.Kids == null || !n.Parent.Kids.Remove(n)) return; } n.Gone = true; Add(n.Parent, -n.Size, -n.Count); }
         public static List<Node> Children(Node n)
         {
             var r = new List<Node>(); lock (n) if (n.Kids != null) r.AddRange(n.Kids);

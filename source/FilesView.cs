@@ -144,7 +144,7 @@ namespace VoidApp
         {
             var s = new DiskScan(new[] { n.Path }); s.Run(); Node f = s.Drives[0]; if (f.Kids != null) foreach (Node k in f.Kids) k.Parent = n; long ds = f.Size - n.Size, dc = f.Count - n.Count; lock (n) n.Kids = f.Kids; n.SmallSize = f.SmallSize; n.SmallCount = f.SmallCount; DiskScan.Add(n, ds, dc);
         }
-        void Forget(string top) { if (scan != null && scan.Done) foreach (Node d in scan.Drives) { Node b = scan.Find(d.Name + top); if (b != null) DiskScan.Drop(b); } Fill(); Invalidate(); }
+        void Forget(string top) { if (scan != null) foreach (Node d in scan.Drives) { Node b = scan.Find(d.Name + top); if (b != null) DiskScan.Drop(b); } Fill(); Invalidate(); }
         // Runs off the UI thread, on a thread type the Windows shell needs.
         void Job(string doing, Func<string> work, Action<string> then)
         {
@@ -155,15 +155,15 @@ namespace VoidApp
         public void DeleteSelected()
         {
             if (busy) return; if (view.Index == 2) { Uninstall(); return; } Node n = Current; if (n == null || n.Rest) return; string path = n.Path, no = Remover.Guard(path); if (no != null) { Say(n.Name + ": " + no, true); return; }
-            if (scan != null && !scan.Done) { Say("Wait for the scan to finish, or stop it, before you delete.", true); return; }
-            string what = n.Dir ? (n.Link ? "This is only a link. What it points to stays." : "The folder and all " + n.Count.ToString("N0") + " files in it, " + Fmt.Bytes(n.Size) + ".") : Fmt.Bytes(n.Size) + "."; what += "\n\nAnything using it gets closed first, and unsaved work in those apps is lost.";
+            bool early = scan != null && !scan.Done;
+            string what = n.Dir ? (n.Link ? "This is only a link. What it points to stays." : "The folder and all " + (early ? "" : n.Count.ToString("N0") + " ") + "files in it" + (early ? ". It's still being measured." : ", " + Fmt.Bytes(n.Size) + ".")) : Fmt.Bytes(n.Size) + "."; what += "\n\nAnything using it gets closed first, and unsaved work in those apps is lost.";
             if (Remover.InCloud(path)) what += "\n\nIt's in OneDrive, so it also disappears from the cloud and your other devices."; if (n.Dir && Under(path, Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.ProgramFilesX86)) what += "\n\nIf this is an app, Installed apps can remove it more cleanly.";
             int pick = Ask.Choose(FindForm(), "Delete " + n.Name + "?", what, "Move to Recycle Bin", "Delete for good"); if (pick == 0) return; Removal r = null; IntPtr w = FindForm().Handle; bool dir = n.Dir;
-            Job("Closing whatever uses " + n.Name + " and deleting it...", () => { r = Remover.Delete(path, dir, pick == 1, w); if (dir && Disk.Exists(path)) Remeasure(n); return r.Error; }, e =>
+            Job("Closing whatever uses " + n.Name + " and deleting it...", () => { r = Remover.Delete(path, dir, pick == 1, w); if (dir && scan.Done && Disk.Exists(path)) Remeasure(n); return r.Error; }, e =>
             {
                 string closed = r != null && r.Closed.Count > 0 ? "Closed " + Names(r.Closed) + ". " : ""; bool gone = !Disk.Exists(path);
                 if (gone) { DiskScan.Drop(n); biggest.RemoveAll(b => b == n || Remover.Under(b.Path, path)); list.SelectedKey = big.SelectedKey = null; }
-                if (gone) Say(closed + n.Name + (pick == 1 ? " is in the Recycle Bin. Empty it to get " : " is gone. That frees ") + Fmt.Bytes(n.Size) + (pick == 1 ? " back." : "."), false);
+                if (gone) Say(closed + n.Name + (pick == 1 ? " is in the Recycle Bin. Empty it to get " + (n.Size > 0 ? Fmt.Bytes(n.Size) : "the space") + " back." : n.Size > 0 ? " is gone. That frees " + Fmt.Bytes(n.Size) + "." : " is gone."), false);
                 else if (r != null && r.AfterRestart && e == null) Say(closed + n.Name + " will be gone after your next restart. Windows is still holding part of it.", false); else Say(closed + (e ?? n.Name + " couldn't be deleted."), true);
                 drives = DiskScan.Ready(); Fill(); Invalidate();
             });
