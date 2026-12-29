@@ -71,8 +71,8 @@ namespace VoidApp
     class FilesView : Base
     {
         public Action<string, bool> Say; DiskScan scan; Node at; bool busy; string warned; Bitmap folderIcon, fileIcon; List<DriveInfo> drives = new List<DriveInfo>();
-        readonly Segments view = new Segments("Folders", "Biggest files", "Installed apps"); readonly Grid list = new Grid(), big = new Grid(), apps = new Grid(); readonly HeatMap map = new HeatMap();
-        readonly Btn go = new Btn("Scan my drives"), bin = new Btn("Empty Recycle Bin"), up = new Btn("Back"), del = new Btn("Delete"), open = new Btn("Show in Explorer"); readonly System.Windows.Forms.Timer tick = new System.Windows.Forms.Timer(); List<Node> biggest = new List<Node>();
+        readonly Segments view = new Segments("Folders", "Biggest files", "Installed apps", "Ghost files"); readonly Grid list = new Grid(), big = new Grid(), apps = new Grid(), haunt = new Grid(); readonly HeatMap map = new HeatMap();
+        readonly Btn go = new Btn("Scan my drives"), bin = new Btn("Empty Recycle Bin"), up = new Btn("Back"), del = new Btn("Delete"), open = new Btn("Show in Explorer"); readonly System.Windows.Forms.Timer tick = new System.Windows.Forms.Timer(); List<Node> biggest = new List<Node>(); List<Ghost> ghosts = new List<Ghost>();
 
         public FilesView()
         {
@@ -88,7 +88,9 @@ namespace VoidApp
             list.AccessibleName = "Folders and files"; big.AccessibleName = "Biggest files"; list.Activated += () => { var n = list.Selected as Node; if (n != null) Into(n); }; list.SelectionChanged += () => { map.SelectedKey = list.SelectedKey; map.Invalidate(); };
             map.Picked += n => { list.SelectedKey = map.SelectedKey = Key(n); list.Invalidate(); map.Invalidate(); Buttons(); }; map.Opened += Into; big.Activated += Reveal;
             Func<object, InstalledApp> I = o => (InstalledApp)o; apps.Key = o => I(o).Key; apps.AccessibleName = "Installed apps"; apps.Cols.Add(new Col("App", 3, o => I(o).Name)); apps.Cols.Add(new Col("Made by", 2, o => I(o).Maker)); var z = new Col("Size", 1, o => I(o).Size > 0 ? Fmt.Bytes(I(o).Size) : "Unknown"); z.Right = true; z.Sort = o => I(o).Size; z.Color = Ui.Cpu; z.Heat = o => I(o).Size / 60e9; apps.Cols.Add(z); apps.SortCol = 2; apps.SortDesc = true; apps.SelectionChanged += Buttons; apps.Empty = "No installed apps found.";
-            foreach (Control c in new Control[] { view, list, big, apps, map, go, bin, up, del, open }) Controls.Add(c);
+            Func<object, Ghost> H = o => (Ghost)o; haunt.Key = o => Key(H(o).N); haunt.Icon = o => folderIcon; haunt.AccessibleName = "Ghost files"; haunt.Cols.Add(new Col("Name", 1.7, o => H(o).N.Name)); var q = new Col("Verdict", 0.9, o => H(o).Kind); haunt.Cols.Add(q); haunt.Cols.Add(new Col("Why", 2.7, o => H(o).Why)); haunt.Cols.Add(new Col("Where", 2.2, o => H(o).N.Parent.Path));
+            var hs = new Col("Size", 0.9, o => Fmt.Bytes(H(o).N.Size)); hs.Right = true; hs.Sort = o => H(o).N.Size; hs.Color = Ui.Cpu; hs.Heat = o => ghosts.Count == 0 ? 0 : (double)H(o).N.Size / Math.Max(1, ghosts[0].N.Size); haunt.Cols.Add(hs); haunt.SortCol = 4; haunt.SortDesc = true; haunt.SelectionChanged += Buttons; haunt.Activated += Reveal;
+            foreach (Control c in new Control[] { view, list, big, apps, haunt, map, go, bin, up, del, open }) Controls.Add(c);
             view.Changed += () => { Fill(); Lay(); }; go.Click += (o, e) => { if (scan != null && !scan.Done) scan.Stop = true; else Start(); }; bin.Click += (o, e) => EmptyBin(); up.Click += (o, e) => Into(at == null ? null : at.Parent); del.Click += (o, e) => DeleteSelected(); open.Click += (o, e) => Reveal();
             folderIcon = Draw(true); fileIcon = Draw(false);
         }
@@ -106,16 +108,17 @@ namespace VoidApp
         {
             drives = DiskScan.Ready(); long used = 0; var roots = new List<string>(); foreach (DriveInfo d in drives) { roots.Add(d.Name); try { used += d.TotalSize - d.TotalFreeSpace; } catch { } }
             if (roots.Count == 0) { Say("No drives are ready to scan.", true); return; }
-            scan = new DiskScan(roots); scan.Target = used; at = null; biggest.Clear(); list.SelectedKey = big.SelectedKey = null; DiskScan s = scan;
-            var t = new Thread(() => { List<Node> b; try { s.Run(); b = s.Biggest(400); } catch (Exception x) { Program.Log(x); s.Stop = s.Done = true; b = new List<Node>(); } try { BeginInvoke((Action)(() => { if (scan != s) return; biggest = b; tick.Stop(); Tick(); Say((s.Stop ? "Scan stopped early. " : "") + "Scanned " + s.Files.ToString("N0") + " files in " + Math.Max(1, (int)s.Time.Elapsed.TotalSeconds) + " seconds." + (s.Denied > 0 ? " Windows kept " + s.Denied.ToString("N0") + (s.Denied == 1 ? " folder" : " folders") + " private." : ""), false); })); } catch { } }); t.IsBackground = true; t.Start(); tick.Start(); Tick();
+            scan = new DiskScan(roots); scan.Target = used; at = null; biggest.Clear(); ghosts.Clear(); list.SelectedKey = big.SelectedKey = haunt.SelectedKey = null; DiskScan s = scan;
+            var t = new Thread(() => { List<Node> b; var gs = new List<Ghost>(); try { s.Run(); b = s.Biggest(400); if (!s.Stop) gs = Ghosts.Find(s); } catch (Exception x) { Program.Log(x); s.Stop = s.Done = true; b = new List<Node>(); } try { BeginInvoke((Action)(() => { if (scan != s) return; biggest = b; ghosts = gs; long gb = 0; foreach (Ghost g in gs) gb += g.N.Size; tick.Stop(); Tick(); Say((s.Stop ? "Scan stopped early. " : "") + "Scanned " + s.Files.ToString("N0") + " files in " + Math.Max(1, (int)s.Time.Elapsed.TotalSeconds) + " seconds." + (s.Denied > 0 ? " Windows kept " + s.Denied.ToString("N0") + (s.Denied == 1 ? " folder" : " folders") + " private." : "") + (gs.Count > 0 ? " Found " + gs.Count + (gs.Count == 1 ? " ghost" : " ghosts") + " taking up " + Fmt.Bytes(gb) + ". See Ghost files." : ""), false); })); } catch { } }); t.IsBackground = true; t.Start(); tick.Start(); Tick();
         }
         void Tick() { if (scan == null) return; go.Text = scan.Done ? "Scan again" : "Stop scan"; if (Visible) { Fill(); Invalidate(); } Buttons(); }
 
         void Fill()
         {
             if (view.Index == 2) { if (!busy) apps.SetRows(Installed.List(scan).ToArray()); Buttons(); return; }
-            if (scan == null) { list.Empty = big.Empty = "Press Scan my drives to see what's taking up space. Nothing gets deleted unless you pick it."; list.SetRows(new object[0]); big.SetRows(new object[0]); map.Show(null); return; }
+            if (scan == null) { haunt.Empty = "Press Scan my drives to look for ghosts: games and apps that are gone from their launcher but still take up space."; haunt.SetRows(new object[0]); list.Empty = big.Empty = "Press Scan my drives to see what's taking up space. Nothing gets deleted unless you pick it."; list.SetRows(new object[0]); big.SetRows(new object[0]); map.Show(null); return; }
             if (view.Index == 1) { big.Empty = scan.Done ? "No files over 1 MB." : "The biggest files show up when the scan finishes."; big.SetRows(biggest.ToArray()); Buttons(); return; }
+            if (view.Index == 3) { haunt.Empty = !scan.Done ? "Ghosts show up when the scan finishes." : scan.Stop ? "The scan was stopped early. Run a full scan to look for ghosts." : "No ghosts found. Everything here belongs to something."; haunt.SetRows(ghosts.ToArray()); Buttons(); return; }
             var kids = at == null ? new List<Node>(scan.Drives) : DiskScan.Children(at); list.Empty = "This folder is empty."; list.SetRows(kids.ToArray());
             Node root = at; if (root == null) { root = new Node(); root.Dir = true; root.Kids = kids; } map.SelectedKey = list.SelectedKey; map.Show(root); Buttons();
         }
@@ -123,7 +126,8 @@ namespace VoidApp
         {
             if (busy || (n != null && (!n.Dir || n.Link || n.Rest))) return; string from = at == null ? null : Key(at); bool upward = n == null || (at != null && at.Parent == n); at = n; list.SelectedKey = upward ? from : null; list.ToTop(); Fill(); Invalidate();
         }
-        Node Current { get { return (view.Index == 0 ? list.Selected : view.Index == 1 ? big.Selected : null) as Node; } }
+        Ghost Haunt { get { return view.Index == 3 ? haunt.Selected as Ghost : null; } }
+        Node Current { get { Ghost h = Haunt; return h != null ? h.N : (view.Index == 0 ? list.Selected : view.Index == 1 ? big.Selected : null) as Node; } }
         void Buttons()
         {
             Node n = Current; var a = view.Index == 2 ? apps.Selected as InstalledApp : null; up.Enabled = at != null && !busy; del.Text = view.Index == 2 ? "Close and uninstall" : "Delete"; del.Enabled = !busy && (a != null || (n != null && !n.Rest)); open.Enabled = n != null || (a != null && a.Folder.Length > 3); go.Enabled = !busy; bin.Enabled = !busy;
@@ -158,11 +162,12 @@ namespace VoidApp
             bool early = scan != null && !scan.Done;
             string what = n.Dir ? (n.Link ? "This is only a link. What it points to stays." : "The folder and all " + (early ? "" : n.Count.ToString("N0") + " ") + "files in it" + (early ? ". It's still being measured." : ", " + Fmt.Bytes(n.Size) + ".")) : Fmt.Bytes(n.Size) + "."; what += "\n\nAnything using it gets closed first, and unsaved work in those apps is lost.";
             if (Remover.InCloud(path)) what += "\n\nIt's in OneDrive, so it also disappears from the cloud and your other devices."; if (n.Dir && Under(path, Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.ProgramFilesX86)) what += "\n\nIf this is an app, Installed apps can remove it more cleanly.";
+            Ghost spook = Haunt; if (spook != null) what = (spook.Kind == "Old copy" ? spook.Why + ". This is the old copy, and the installed one isn't touched.\n\n" : spook.Kind == "Check first" ? "This looks unused, but Void can't be certain. If you're not sure, use the Recycle Bin so you can undo it.\n\n" : spook.Why + ".\n\n") + what + "\n\nA few games keep saves or mods in their folder. Open it first if you had any.";
             int pick = Ask.Choose(FindForm(), "Delete " + n.Name + "?", what, "Move to Recycle Bin", "Delete for good"); if (pick == 0) return; Removal r = null; IntPtr w = FindForm().Handle; bool dir = n.Dir;
             Job("Closing whatever uses " + n.Name + " and deleting it...", () => { r = Remover.Delete(path, dir, pick == 1, w); if (dir && scan.Done && Disk.Exists(path)) Remeasure(n); return r.Error; }, e =>
             {
                 string closed = r != null && r.Closed.Count > 0 ? "Closed " + Names(r.Closed) + ". " : ""; bool gone = !Disk.Exists(path);
-                if (gone) { DiskScan.Drop(n); biggest.RemoveAll(b => b == n || Remover.Under(b.Path, path)); list.SelectedKey = big.SelectedKey = null; }
+                if (gone) { DiskScan.Drop(n); biggest.RemoveAll(b => b == n || Remover.Under(b.Path, path)); ghosts.RemoveAll(b => b.N == n || Remover.Under(b.N.Path, path)); list.SelectedKey = big.SelectedKey = haunt.SelectedKey = null; }
                 if (gone) Say(closed + n.Name + (pick == 1 ? " is in the Recycle Bin. Empty it to get " + (n.Size > 0 ? Fmt.Bytes(n.Size) : "the space") + " back." : n.Size > 0 ? " is gone. That frees " + Fmt.Bytes(n.Size) + "." : " is gone."), false);
                 else if (r != null && r.AfterRestart && e == null) Say(closed + n.Name + " will be gone after your next restart. Windows is still holding part of it.", false); else Say(closed + (e ?? n.Name + " couldn't be deleted."), true);
                 drives = DiskScan.Ready(); Fill(); Invalidate();
@@ -180,9 +185,9 @@ namespace VoidApp
         protected override void OnResize(EventArgs e) { base.OnResize(e); Lay(); }
         void Lay()
         {
-            int W = Width, H = Height, y = DriveH + Ui.S(14), bh = Ui.S(34); if (W < 100) return; view.SetBounds(0, y, Ui.S(350), Ui.S(32)); go.SetBounds(W - Ui.S(140), y, Ui.S(140), bh); bin.SetBounds(W - Ui.S(302), y, Ui.S(154), bh); y += Ui.S(44);
+            int W = Width, H = Height, y = DriveH + Ui.S(14), bh = Ui.S(34); if (W < 100) return; view.SetBounds(0, y, Math.Min(Ui.S(470), W - Ui.S(314)), Ui.S(32)); go.SetBounds(W - Ui.S(140), y, Ui.S(140), bh); bin.SetBounds(W - Ui.S(302), y, Ui.S(154), bh); y += Ui.S(44);
             int v = view.Index; up.Visible = v == 0; up.SetBounds(0, y, Ui.S(66), bh); del.SetBounds(W - Ui.S(170), y, Ui.S(170), bh); open.SetBounds(W - Ui.S(322), y, Ui.S(144), bh); y += Ui.S(44); int split = v == 0 ? (int)(W * 0.52) : W;
-            list.Visible = map.Visible = v == 0; big.Visible = v == 1; apps.Visible = v == 2; list.SetBounds(0, y, split - Ui.S(14), H - y); map.SetBounds(split, y + Ui.S(2), W - split, H - y - Ui.S(4)); big.SetBounds(0, y, W, H - y); apps.SetBounds(0, y, W, H - y); Invalidate();
+            list.Visible = map.Visible = v == 0; big.Visible = v == 1; apps.Visible = v == 2; haunt.Visible = v == 3; haunt.SetBounds(0, y, W, H - y); list.SetBounds(0, y, split - Ui.S(14), H - y); map.SetBounds(split, y + Ui.S(2), W - split, H - y - Ui.S(4)); big.SetBounds(0, y, W, H - y); apps.SetBounds(0, y, W, H - y); Invalidate();
         }
         RectangleF Card(int i) { float g = Ui.S(10), w = Math.Min(Ui.S(300), (Width - g * (drives.Count - 1)) / Math.Max(1, drives.Count)); return new RectangleF(i * (w + g), 0, w, DriveH); }
         protected override void OnMouseMove(MouseEventArgs e) { bool on = false; if (scan != null) for (int i = 0; i < drives.Count; i++) on |= Card(i).Contains(e.Location); Cursor = on ? Cursors.Hand : Cursors.Default; base.OnMouseMove(e); }
@@ -197,7 +202,7 @@ namespace VoidApp
                 var bar = new RectangleF(r.X + p, Ui.S(49), bw, Ui.S(6)); Ui.Fill(g, Ui.Line, bar, Ui.S(3)); if (full > 0.01) using (var gp = Ui.Round(new RectangleF(bar.X, bar.Y, (float)(bar.Width * full), bar.Height), Ui.S(3))) using (var b = new LinearGradientBrush(new RectangleF(bar.X - 1, bar.Y, bar.Width + 2, bar.Height), Ui.Gpu, full > 0.9 ? Ui.Hot : Ui.Cpu, 0f)) g.FillPath(b, gp);
             }
             float ly = up.Top, lx = view.Index == 0 ? up.Right + Ui.S(12) : 0, lw = open.Left - lx - Ui.S(10); string where;
-            if (view.Index == 2) where = "Uses each app's own uninstaller, so nothing is left behind"; else if (scan == null) where = ""; else if (!scan.Done) where = "Scanning, " + scan.Files.ToString("N0") + " files, " + Fmt.Bytes(scan.Bytes) + (scan.Target > 0 ? " (" + Math.Min(99, 100 * scan.Bytes / scan.Target) + "%)" : ""); else if (view.Index == 1) where = "The " + biggest.Count + " biggest files on your drives"; else where = at == null ? "All drives" : at.Path + "  " + Fmt.Bytes(at.Size);
+            if (view.Index == 2) where = "Uses each app's own uninstaller, so nothing is left behind"; else if (scan == null) where = ""; else if (view.Index == 3 && scan.Done) { long t = 0; foreach (Ghost x in ghosts) t += x.N.Size; where = ghosts.Count == 0 ? "" : ghosts.Count + (ghosts.Count == 1 ? " ghost, " : " ghosts, ") + Fmt.Bytes(t); } else if (!scan.Done) where = "Scanning, " + scan.Files.ToString("N0") + " files, " + Fmt.Bytes(scan.Bytes) + (scan.Target > 0 ? " (" + Math.Min(99, 100 * scan.Bytes / scan.Target) + "%)" : ""); else if (view.Index == 1) where = "The " + biggest.Count + " biggest files on your drives"; else where = at == null ? "All drives" : at.Path + "  " + Fmt.Bytes(at.Size);
             Ui.T(g, where, Ui.F(14), scan != null && !scan.Done ? Ui.Net : Ui.Text, lx, ly, lw, up.Height, 0);
         }
     }

@@ -78,9 +78,27 @@ namespace VoidApp
             Remover.Delete(b, true, false, IntPtr.Zero); Check("cleans up", !Directory.Exists(b), "");
         }
 
+        static string Acf(string id, string name, string dir) { return "\"AppState\"\n{\n\t\"appid\"\t\t\"" + id + "\"\n\t\"name\"\t\t\"" + name + "\"\n\t\"StateFlags\"\t\t\"4\"\n\t\"installdir\"\t\t\"" + dir + "\"\n\t\"UserConfig\"\n\t{\n\t}\n}\n"; }
+        // A made-up Steam and Epic with every situation that matters, including a game deleted from one drive and installed on another.
+        static void GhostTests()
+        {
+            string b = Path.Combine(Path.GetPathRoot(dir), "VoidGhostTest"), s1 = b + @"\Steam", s2 = b + @"\DriveD\SteamLibrary", s3 = b + @"\Forgotten", ep = b + @"\EpicList", eg = b + @"\Epic Games"; if (Directory.Exists(b)) Directory.Delete(b, true);
+            Action<string, string> game = (lib, name) => Put(lib + @"\steamapps\common\" + name + @"\data.pak", 3 << 20); Action<string, string, string, string> acf = (lib, id, name, d) => { Directory.CreateDirectory(lib + @"\steamapps"); File.WriteAllText(lib + @"\steamapps\appmanifest_" + id + ".acf", Acf(id, name, d)); };
+            game(s1, "Good Game"); acf(s1, "100", "Good Game", "good game"); game(s1, "Moved Game"); game(s2, "Moved Game"); acf(s2, "200", "Moved Game", "Moved Game"); game(s1, "Dead Game"); game(s1, "Twice"); acf(s1, "300", "Twice", "Twice"); game(s2, "Twice"); acf(s2, "300", "Twice", "Twice"); game(s1, "Steamworks Shared");
+            Put(s1 + @"\steamapps\shadercache\999\x.bin", 2 << 20); Put(s1 + @"\steamapps\shadercache\100\x.bin", 2 << 20); Put(s1 + @"\steamapps\shadercache\777\x.bin", 2 << 20); Put(s2 + @"\steamapps\workshop\content\888\m.bin", 2 << 20); game(s3, "Forgotten Game"); acf(s3, "400", "Forgotten Game", "Forgotten Game");
+            File.WriteAllText(s1 + @"\steamapps\libraryfolders.vdf", ("\"libraryfolders\"\n{\n\"0\"\n{\n\"path\" \"" + s1.Replace("\\", "\\\\") + "\"\n\"apps\"\n{\n\"100\" \"1\"\n}\n}\n\"1\"\n{\n\"path\" \"" + s2.Replace("\\", "\\\\") + "\"\n\"apps\"\n{\n\"200\" \"1\"\n\"300\" \"1\"\n}\n}\n\"2\"\n{\n\"path\" \"Q:\\\\Unplugged\"\n\"apps\"\n{\n\"777\" \"1\"\n}\n}\n}\n"));
+            Put(eg + @"\Epic Good\.egstore\a.bin", 10); Put(eg + @"\Epic Good\g.pak", 3 << 20); Put(eg + @"\Epic Gone\.egstore\a.bin", 10); Put(eg + @"\Epic Gone\g.pak", 3 << 20); Directory.CreateDirectory(ep); File.WriteAllText(ep + @"\1.item", "{ \"DisplayName\": \"x\", \"InstallLocation\": \"" + (eg + @"\Epic Good").Replace("\\", "\\\\") + "\" }");
+            var sc = new DiskScan(new[] { b }); sc.Run(); var got = Ghosts.Find(sc, s1.Replace('\\', '/').ToLowerInvariant(), ep, false); var said = new List<string>(); foreach (Ghost g in got) said.Add(g.N.Path.Substring(b.Length + 1) + "=" + g.Kind); said.Sort(StringComparer.OrdinalIgnoreCase); string all = string.Join("; ", said.ToArray());
+            var want = new List<string> { @"Steam\steamapps\common\Moved Game=Old copy", @"Steam\steamapps\common\Twice=Old copy", @"Steam\steamapps\common\Dead Game=Leftover", @"Steam\steamapps\shadercache\999=Leftover", @"DriveD\SteamLibrary\steamapps\workshop\content\888=Leftover", @"Forgotten\steamapps\common\Forgotten Game=Check first", @"Epic Games\Epic Gone=Leftover" }; want.Sort(StringComparer.OrdinalIgnoreCase);
+            Check("finds exactly the ghosts", all == string.Join("; ", want.ToArray()), all); Ghost mv = got.Find(g => g.N.Name == "Moved Game"); Check("explains the moved game", mv != null && mv.Why == "Steam runs Moved Game from " + b.Substring(0, 2), mv == null ? "?" : mv.Why);
+            if (mv != null) { Removal rm = Remover.Delete(mv.N.Path, true, false, IntPtr.Zero); Check("deleting the ghost leaves the real copy", rm.Error == null && !Directory.Exists(s1 + @"\steamapps\common\Moved Game") && File.Exists(s2 + @"\steamapps\common\Moved Game\data.pak"), rm.Error ?? "ok"); }
+            File.WriteAllText(s1 + @"\steamapps\appmanifest_100.acf", "\"AppState\"\n{\n\"appid\" \"10"); sc = new DiskScan(new[] { b }); sc.Run(); got = Ghosts.Find(sc, s1, ep, false); Check("a damaged Steam list means no guesses", !got.Exists(g => g.N.Path.StartsWith(s1, StringComparison.OrdinalIgnoreCase)), got.Count + " elsewhere");
+            Remover.Delete(b, true, false, IntPtr.Zero); var pfs = new DiskScan(new[] { Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles) }); pfs.Run(); var w = Stopwatch.StartNew(); got = Ghosts.Find(pfs); foreach (Ghost g in got) Info("this machine: " + g.N.Path + " = " + g.Kind + ", " + Fmt.Bytes(g.N.Size)); Info("looked up references in " + w.ElapsedMilliseconds + " ms"); Check("never certain about Program Files folders", got.TrueForAll(g => g.Kind == "Check first"), got.Count + " listed"); Check("installed programs aren't ghosts", !got.Exists(g => g.N.Name == "Git" || g.N.Name == "7-Zip" || g.N.Name == "Google" || g.N.Name == "Mozilla Firefox" || g.N.Name == "nodejs"), "ok");
+        }
+
         static void Run()
         {
-            Native.EnablePrivileges(); FilesTests();
+            Native.EnablePrivileges(); FilesTests(); GhostTests();
             Info(Environment.OSVersion.ToString()); var sam = new Sampler();
             // ---- seeing and ending apps
             Process v1 = Kid("Victim.exe", "ram"), v2 = Kid("Victim.exe", "ram"); Thread.Sleep(3000); AppGroup g = Find(sam, "Victim.exe");
