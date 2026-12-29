@@ -139,7 +139,7 @@ namespace VoidApp
         public static bool Under(string p, string dir) { return !string.IsNullOrEmpty(dir) && p.StartsWith(dir.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase); }
 
         // C:\PROGRA~1 and friends are second names for real folders, which would slip past the checks below.
-        static bool LongName(ref string p) { if (!ShortName(p)) return true; var sb = new StringBuilder(32768); uint n = GetLongPathNameW(Disk.L(p), sb, (uint)sb.Capacity); if (n == 0 || n > sb.Capacity) return false; string l = sb.ToString(); p = l.StartsWith(@"\\?\") ? l.Substring(4) : l; return true; }
+        static bool LongName(ref string p) { if (!ShortName(p)) return true; var sb = new StringBuilder(32768); uint n = GetLongPathNameW(Disk.L(p), sb, (uint)sb.Capacity); if (n == 0) return !Disk.Exists(p); if (n > sb.Capacity) return false; string l = sb.ToString(); p = l.StartsWith(@"\\?\") ? l.Substring(4) : l; return true; }
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern uint GetLongPathNameW(string a, StringBuilder b, uint n);
         static bool ShortName(string p) { foreach (string x in p.Split('\\')) { int i = x.IndexOf('~'); if (i > 0 && i + 1 < x.Length && char.IsDigit(x[i + 1]) && x.Length <= 12) return true; } return false; }
         // Why something must not be deleted, or null when it's fine. Checked again right before deleting.
@@ -149,7 +149,8 @@ namespace VoidApp
             if (p.Length <= 2 || p.StartsWith(@"\\")) return "That's a whole drive. Open it and pick what to delete inside.";
             string root = p.Substring(0, 3), rest = p.Substring(3), top = rest.Split('\\')[0].ToLowerInvariant(), sys = F(Environment.SpecialFolder.Windows), needs = "Windows needs this to run, so Void won't delete it.";
             if (Under(p, System.IO.Path.Combine(sys, "Temp"))) return null;
-            if (Same(p, sys) || Under(p, sys) || (top == "windows" && Disk.Exists(root + @"Windows\System32"))) return needs;
+            if (Same(p, sys)) return needs + " It also looks bigger here than it is, because Windows lists many of its files twice.";
+            if (Under(p, sys) || (top == "windows" && Disk.Exists(root + @"Windows\System32"))) return needs;
             if (Array.IndexOf(new[] { "system volume information", "recovery", "boot", "efi", "$winreagent", "config.msi", "bootmgr", "bootnxt", "documents and settings", "pagefile.sys", "swapfile.sys", "dumpstack.log.tmp" }, top) >= 0) return needs;
             if (top == "hiberfil.sys") return "This is Windows' sleep file. To remove it, use Run a command with: powercfg /h off";
             if (top == "$recycle.bin") return "That's the Recycle Bin. Use Empty Recycle Bin instead.";
