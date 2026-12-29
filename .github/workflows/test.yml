@@ -9,7 +9,7 @@ permissions:
 jobs:
   test:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
       - name: Build Void
@@ -40,10 +40,10 @@ jobs:
         if: always()
         shell: pwsh
         run: tests\preview.ps1 orbit
-      - name: Preview click-new-3
+      - name: Preview files
         if: always()
         shell: pwsh
-        run: tests\preview.ps1 click-new-3
+        run: tests\preview.ps1 files
       - uses: actions/upload-artifact@v5
         if: always()
         with:

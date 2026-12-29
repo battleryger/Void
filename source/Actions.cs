@@ -77,6 +77,12 @@ namespace VoidApp
             if (!stuck && cameBack) return g.Title + " closed, but something opened it again right away. That's usually its launcher or a background service. End the launcher first, or stop its service on the Services page.";
             return g.Title + " is still running" + (why != null ? ": " + why : ". Windows didn't say why") + ".";
         }
+        // Ends one process by ID. Refuses anything Windows marks as critical.
+        public static bool Kill(int pid)
+        {
+            IntPtr h = Native.OpenProcess(Native.TERMINATE | Native.QUERY_LTD | 0x100000, false, pid); if (h == IntPtr.Zero) return Marshal.GetLastWin32Error() == 87;
+            try { if (Critical(h)) return false; bool ok = Native.TerminateProcess(h, 1); Native.WaitForSingleObject(h, 4000); return ok || Native.WaitForSingleObject(h, 0) == 0; } finally { Native.CloseHandle(h); }
+        }
         static string Reason(int code) { return code == 5 ? "Windows denied access. Anti-cheat, antivirus and some system apps protect themselves" : new Win32Exception(code).Message.TrimEnd('.'); }
         static List<int> Alive(string name)
         {

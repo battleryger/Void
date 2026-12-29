@@ -1,4 +1,4 @@
-- Fixed the "Invalid class" error when limiting an app's upload or giving it priority. This now works on PCs without Windows' QoS component, and needs no restart.
-- If the app is already open when you save a limit, reopen it so all its connections follow.
-- The app panel shows how fast a limited app is really uploading.
-- Blocking an app's internet is faster and more reliable.
+- New Files page: scans every drive and shows what takes up space, as folders, a heat map, or your biggest files.
+- Delete closes whatever is using a file or folder first, so it no longer fails because something is open. Choose the Recycle Bin or delete for good.
+- Installed apps: close and uninstall in one go.
+- Windows, system files and whole personal folders are protected and can't be deleted from Void.

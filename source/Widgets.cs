@@ -229,6 +229,7 @@ namespace VoidApp
             }
             Content = rows.Count * RowH; Clamp(); Invalidate();
         }
+        public void ToTop() { Offset = 0; }
         public object Selected { get { return rows.Find(x => Key(x) == SelectedKey); } }
         void Select(int i) { if (i < 0 || i >= rows.Count) return; SelectedKey = Key(rows[i]); if (i * RowH < Offset) Offset = i * RowH; if ((i + 1) * RowH > Offset + ViewH) Offset = (i + 1) * RowH - ViewH; Clamp(); Invalidate(); if (SelectionChanged != null) SelectionChanged(); }
         float[] Edges()
@@ -289,10 +290,11 @@ namespace VoidApp
     class Ask : Form
     {
         readonly TextBox box;
-        Ask(string title, string body, string ok, bool danger, bool input)
+        Ask(string title, string body, string ok, bool danger, bool input) : this(title, body, ok, danger, input, 440) { }
+        Ask(string title, string body, string ok, bool danger, bool input, int wide)
         {
             Text = "Void"; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = MinimizeBox = false; ShowInTaskbar = false; StartPosition = FormStartPosition.CenterParent; BackColor = Ui.Panel; AutoScaleMode = AutoScaleMode.None;
-            int w = Ui.S(440), m = Ui.S(24), bh; using (Graphics g = CreateGraphics()) bh = (int)g.MeasureString(body, Ui.F(15), w - 2 * m).Height + Ui.S(8);
+            int w = Ui.S(wide), m = Ui.S(24), bh; using (Graphics g = CreateGraphics()) bh = Math.Max((int)g.MeasureString(body, Ui.F(15), w - 2 * m - Ui.S(12)).Height, TextRenderer.MeasureText(body, Ui.F(15), new Size(w - 2 * m - Ui.S(6), 0), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height) + Ui.S(10);
             var h = new Label(); h.Text = title; h.Font = Ui.F(20, true); h.ForeColor = Ui.Text; h.SetBounds(m, m, w - 2 * m, Ui.S(30)); h.AutoEllipsis = true; h.UseMnemonic = false; Controls.Add(h);
             var b = new Label(); b.Text = body; b.Font = Ui.F(15); b.ForeColor = Ui.Dim; b.SetBounds(m, m + Ui.S(38), w - 2 * m, bh); b.UseMnemonic = false; Controls.Add(b); int y = b.Bottom + Ui.S(10);
             if (input) { box = new TextBox(); box.Font = Ui.F(16); box.BackColor = Ui.Raised; box.ForeColor = Ui.Text; box.BorderStyle = BorderStyle.FixedSingle; box.SetBounds(m, y, w - 2 * m, Ui.S(30)); box.KeyDown += (o, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; DialogResult = DialogResult.OK; } }; Controls.Add(box); y = box.Bottom + Ui.S(16); }
@@ -302,6 +304,17 @@ namespace VoidApp
             Shown += (o, e) => { if (input) box.Focus(); else no.Focus(); };
         }
         protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Ui.DarkTitle(this); }
+        // 0 cancel, 1 the safe choice, 2 the permanent one.
+        public static int Choose(IWin32Window o, string title, string body, string safe, string danger)
+        {
+            using (var a = new Ask(title, body, danger, true, false, 520))
+            {
+                Btn yes = null, no = null; foreach (Control c in a.Controls) { var b = c as Btn; if (b == null) continue; if (b.Text == "Cancel") no = b; else yes = b; }
+                var mid = new Btn(safe); mid.SetBounds(yes.Left - Ui.S(180), yes.Top, Ui.S(172), yes.Height); no.SetBounds(mid.Left - Ui.S(108), yes.Top, Ui.S(100), yes.Height); int r = 0;
+                mid.Click += (x, y) => { r = 1; a.DialogResult = DialogResult.Yes; }; a.Controls.Add(mid); a.AcceptButton = null; a.Shown += (x, y) => mid.Focus();
+                DialogResult d = a.ShowDialog(o); return d == DialogResult.OK ? 2 : d == DialogResult.Yes ? r : 0;
+            }
+        }
         public static void Tell(IWin32Window o, string title, string body) { using (var a = new Ask(title, body, "OK", false, false)) { foreach (Control c in a.Controls) if (c is Btn && c.Text == "Cancel") c.Visible = false; a.ShowDialog(o); } }
         public static bool Confirm(IWin32Window o, string title, string body, string ok) { using (var a = new Ask(title, body, ok, true, false)) return a.ShowDialog(o) == DialogResult.OK; }
         public static string Input(IWin32Window o, string title, string body, string ok) { using (var a = new Ask(title, body, ok, false, true)) return a.ShowDialog(o) == DialogResult.OK ? a.box.Text.Trim() : null; }
