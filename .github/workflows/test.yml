@@ -9,7 +9,7 @@ permissions:
 jobs:
   test:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
       - name: Build Void
@@ -32,6 +32,10 @@ jobs:
         if: always()
         shell: pwsh
         run: tests\click.ps1 "$PWD\Void.exe" new
+      - name: Click Delete on the Files page
+        if: always()
+        shell: pwsh
+        run: tests\files.ps1
       - name: Report
         if: always()
         shell: pwsh
@@ -40,10 +44,18 @@ jobs:
         if: always()
         shell: pwsh
         run: tests\preview.ps1 orbit
-      - name: Preview click-new-3
+      - name: Preview files
         if: always()
         shell: pwsh
-        run: tests\preview.ps1 click-new-3
+        run: tests\preview.ps1 files
+      - name: Preview files-ask
+        if: always()
+        shell: pwsh
+        run: tests\preview.ps1 files-ask
+      - name: Preview files-done
+        if: always()
+        shell: pwsh
+        run: tests\preview.ps1 files-done
       - uses: actions/upload-artifact@v5
         if: always()
         with:

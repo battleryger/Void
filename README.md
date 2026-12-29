@@ -1,6 +1,6 @@
 # Void
 
-A task manager for Windows 10 and 11. See what every app uses (CPU, RAM, GPU, VRAM, disk, internet), end or freeze apps, set limits, and control what starts with Windows.
+A task manager for Windows 10 and 11. See what every app uses (CPU, RAM, GPU, VRAM, disk, internet), end or freeze apps, set limits, control what starts with Windows, and find and delete what takes up space.
 
 Download `Void.exe` from the latest release and run it. It asks for administrator rights because it manages other apps.
 

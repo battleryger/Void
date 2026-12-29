@@ -28,6 +28,7 @@ namespace VoidApp
             if (a.Length > 0 && a[0] == "guard") { while (true) { if (Process.GetProcessesByName("Phoenix").Length == 0) Process.Start(new ProcessStartInfo(Path.Combine(dir, "Phoenix.exe"), "idle") { UseShellExecute = false }); Thread.Sleep(50); } }
             if (a.Length > 0 && a[0] == "idle") { Thread.Sleep(600000); return 0; }
             if (a.Length > 0 && a[0] == "uploop") { while (true) { Upload(40000000); Thread.Sleep(50); } }
+            if (a.Length > 0 && a[0] == "hold") { using (new FileStream(a[1], FileMode.Open, FileAccess.ReadWrite, FileShare.None)) Thread.Sleep(600000); return 0; }
             if (a.Length > 0 && a[0] == "uplate") { return Upload(int.Parse(a[1])); }
             if (a.Length > 0 && a[0] == "up") return Upload(int.Parse(a[1]));
             try { Run(); } catch (Exception e) { Check("test run finished", false, e.ToString()); }
@@ -51,9 +52,36 @@ namespace VoidApp
             using (Process k = Process.Start(new ProcessStartInfo(p, how + " " + bytes) { UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true })) { string o = k.StandardOutput.ReadToEnd().Trim(); k.WaitForExit(); Info("NetKid says " + o); return int.Parse(o.Split(' ')[0]); }
         }
 
+        static void Put(string p, int size) { Directory.CreateDirectory(Path.GetDirectoryName(p)); File.WriteAllBytes(p, new byte[size]); }
+        static string Junk(string root, out Process inside, out Process outside, string precious)
+        {
+            Directory.CreateDirectory(root); Put(root + @"\big.bin", 5 << 20); for (int i = 0; i < 50; i++) Put(root + @"\small\s" + i + ".txt", 1000); Put(root + @"\ro.txt", 10); File.SetAttributes(root + @"\ro.txt", FileAttributes.ReadOnly | FileAttributes.Hidden); Put(root + @"\save.dat", 100);
+            string deep = root; for (int i = 0; i < 12; i++) deep += @"\a_rather_long_folder_name_" + i; Actions.Run("cmd.exe", "/c mkdir \"\\\\?\\" + deep + "\""); Disk.FindData fd; IntPtr h = Native.CreateFileW(Disk.L(deep + @"\deep.txt"), 0x40000000, 0, IntPtr.Zero, 2, 0, IntPtr.Zero); if (h.ToInt64() != -1) Native.CloseHandle(h);
+            Actions.Run("cmd.exe", "/c mklink /J \"" + root + "\\shortcut\" \"" + precious + "\"");
+            File.Copy(Process.GetCurrentProcess().MainModule.FileName, root + @"\Game.exe"); inside = Process.Start(new ProcessStartInfo(root + @"\Game.exe", "idle") { UseShellExecute = false, WorkingDirectory = root, CreateNoWindow = true }); outside = Kid("Holder.exe", "hold \"" + root + "\\save.dat\""); Thread.Sleep(1200); return root;
+        }
+        static void FilesTests()
+        {
+            string b = Path.Combine(Path.GetPathRoot(dir), "VoidFileTest"), precious = b + @"\precious"; Put(precious + @"\photo.jpg", 3 << 20); Process i1, o1;
+            string j = Junk(b + @"\junk", out i1, out o1, precious); long exe = new FileInfo(j + @"\Game.exe").Length; var sc = new DiskScan(new[] { b }); sc.Run(); Node n = sc.Find(j); long want = (5 << 20) + 50 * 1000 + 10 + 100 + exe;
+            Check("scan adds sizes up exactly and doesn't follow links", n != null && n.Size == want && n.Count == 55, n == null ? "not found" : n.Size + " of " + want + " bytes, " + n.Count + " files");
+            bool plain = false; try { Directory.Delete(j, true); plain = true; } catch { } Check("a normal delete fails on it", !plain && Directory.Exists(j), "as expected, it's in use");
+            if (!File.Exists(j + @"\big.bin")) Put(j + @"\big.bin", 5 << 20); var w = Stopwatch.StartNew(); Removal r = Remover.Delete(j, true, false, IntPtr.Zero); i1.WaitForExit(2000); o1.WaitForExit(2000);
+            Check("delete closes the apps and removes the folder", r.Error == null && !r.AfterRestart && !Disk.Exists(j) && i1.HasExited && o1.HasExited, (r.Error ?? "gone") + ", closed " + string.Join("+", r.Closed.ToArray()) + ", " + w.ElapsedMilliseconds + " ms"); Check("what a link points to survives", File.Exists(precious + @"\photo.jpg"), "photo still there");
+            Process i2, o2; string k = Junk(b + @"\junk2", out i2, out o2, precious); foreach (string d in Directory.GetDirectories(k, "a_rather*")) Remover.Delete(d, true, false, IntPtr.Zero); r = null; var t = new Thread(() => r = Remover.Delete(k, true, true, IntPtr.Zero)); t.SetApartmentState(ApartmentState.STA); t.Start(); t.Join(60000); Check("Recycle Bin works on a folder in use", r != null && r.Error == null && !Disk.Exists(k) && File.Exists(precious + @"\photo.jpg"), r == null ? "timed out" : r.Error ?? "moved, closed " + string.Join("+", r.Closed.ToArray()));
+            Put(b + @"\one.dat", 2 << 20); Process o3 = Kid("Holder.exe", "hold \"" + b + "\\one.dat\""); Thread.Sleep(1000); r = Remover.Delete(b + @"\one.dat", false, false, IntPtr.Zero); Check("a single locked file", r.Error == null && !File.Exists(b + @"\one.dat"), r.Error ?? "gone");
+            string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows), me = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles); var bad = new List<string>(); int asked = 0;
+            foreach (string p in new[] { "C:", "C:\\", win, win + @"\System32", win.ToUpper() + @"\explorer.exe", win + @"\System32\drivers\etc", pf, pf + " (x86)", @"C:\PROGRA~1", @"C:\PROGRA~1\COMMON~1", @"C:\ProgramData", @"C:\ProgramData\Microsoft\Windows", @"C:\Users", me, me + @"\Desktop", me + @"\AppData", me + @"\AppData\Local", me + @"\Documents", me + @"\Downloads", me + @"\NTUSER.DAT", @"C:\Users\Public", @"C:\System Volume Information", @"C:\pagefile.sys", @"C:\$Recycle.Bin", @"C:\Recovery", pf + @"\WindowsApps\x", b + @"\..\Windows", win + "\\" + new string('a', 200) + "\\" + new string('b', 200), dir.TrimEnd('\\'), @"\\server\share\x" }) { asked++; if (Remover.Guard(p) == null) bad.Add(p); }
+            Check("Windows and personal folders are off limits", bad.Count == 0, bad.Count == 0 ? "all " + asked + " refused" : "NOT refused: " + string.Join(", ", bad.ToArray())); r = Remover.Delete(win + @"\System32\drivers", true, false, IntPtr.Zero); Check("delete itself refuses too", r.Error != null && Directory.Exists(win + @"\System32\drivers"), r.Error ?? "?");
+            foreach (string p in new[] { @"C:\Games\X", me + @"\Downloads\big.zip", me + @"\AppData\Local\SomeGame", pf + @"\SomeApp", win + @"\Temp\x", me + @"\AppData\Local\Temp\a~1.tmp" }) if (Remover.Guard(p) != null) bad.Add(p + ": " + Remover.Guard(p)); Check("ordinary things are allowed", bad.Count == 0, bad.Count == 0 ? "6 of 6" : string.Join(", ", bad.ToArray()));
+            string wide = Environment.GetEnvironmentVariable("VOID_FULL_SCAN") == "1" ? Path.GetPathRoot(win) : win; var full = new DiskScan(new[] { wide }); full.Run(); var di = new DriveInfo(Path.GetPathRoot(win)); Info(wide + ": " + full.Files.ToString("N0") + " files, " + Fmt.Bytes(full.Bytes) + " (Windows says " + Fmt.Bytes(di.TotalSize - di.TotalFreeSpace) + " used) in " + full.Time.Elapsed.TotalSeconds.ToString("0.0") + " s, " + (GC.GetTotalMemory(true) >> 20) + " MB memory"); Check("scans hundreds of thousands of files", full.Files > 50000 && full.Biggest(10).Count == 10, full.Biggest(1)[0].Path); Check("installed apps", Installed.List(full).Count > 3, Installed.List(full).Count + " found");
+            Remover.Delete(b, true, false, IntPtr.Zero); Check("cleans up", !Directory.Exists(b), "");
+        }
+
         static void Run()
         {
-            Native.EnablePrivileges(); Info(Environment.OSVersion.ToString()); var sam = new Sampler();
+            Native.EnablePrivileges(); FilesTests();
+            Info(Environment.OSVersion.ToString()); var sam = new Sampler();
             // ---- seeing and ending apps
             Process v1 = Kid("Victim.exe", "ram"), v2 = Kid("Victim.exe", "ram"); Thread.Sleep(3000); AppGroup g = Find(sam, "Victim.exe");
             Check("sees both copies of a program", g != null && g.Procs.Count == 2, g == null ? "not found" : g.Procs.Count + " found"); if (g == null) return;

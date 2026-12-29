@@ -12,7 +12,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Void")]
 [assembly: AssemblyProduct("Void")]
 [assembly: AssemblyDescription("Void")]
-[assembly: AssemblyVersion("1.2.1.0")]
+[assembly: AssemblyVersion("1.3.0.0")]
 
 namespace VoidApp
 {
@@ -75,14 +75,15 @@ namespace VoidApp
 
     class Nav : Selectable
     {
-        public string[] Items; public int Index; public event Action Changed; int hover = -1; int Top0 { get { return Ui.S(88); } } int Row { get { return Ui.S(42); } }
+        public string[] Items; public int[] Order; public int Index; public event Action Changed; int hover = -1; int Top0 { get { return Ui.S(88); } } int Row { get { return Ui.S(42); } }
         public Nav() { AccessibleName = "Pages"; Cursor = Cursors.Default; }
         public void Go(int i) { if (i < 0 || i >= Items.Length) return; Index = i; Invalidate(); if (Changed != null) Changed(); }
-        int At(int y) { int i = (y - Top0) / Row; return y < Top0 || i >= Items.Length ? -1 : i; }
+        int At(int y) { int i = (y - Top0) / Row; return y < Top0 || i >= Order.Length ? -1 : Order[i]; }
+        public void Spot(int n) { if (n >= 0 && n < Order.Length) Go(Order[n]); }
         protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); Go(At(e.Y)); }
         protected override void OnMouseMove(MouseEventArgs e) { int h = At(e.Y); if (h != hover) { hover = h; Cursor = h < 0 ? Cursors.Default : Cursors.Hand; Invalidate(); } }
         protected override void OnMouseLeave(EventArgs e) { hover = -1; base.OnMouseLeave(e); }
-        protected override void OnKeyDown(KeyEventArgs e) { if (e.KeyCode == Keys.Down) Go(Index + 1); if (e.KeyCode == Keys.Up) Go(Index - 1); base.OnKeyDown(e); }
+        protected override void OnKeyDown(KeyEventArgs e) { if (e.KeyCode == Keys.Down) Spot(Array.IndexOf(Order, Index) + 1); if (e.KeyCode == Keys.Up) Spot(Array.IndexOf(Order, Index) - 1); base.OnKeyDown(e); }
         public static void Mark(Graphics g, float x, float y, float r)
         {
             using (var b = new LinearGradientBrush(new RectangleF(x - r * 1.7f, y - r, r * 3.4f, r * 2), Ui.Cpu, Ui.Hot, 0f)) using (var p = new Pen(b, r * 0.26f))
@@ -94,13 +95,13 @@ namespace VoidApp
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics; g.Clear(Ui.Deep); Ui.Q(g); Mark(g, Ui.S(38), Ui.S(39), Ui.S(13)); Ui.T(g, "Void", Ui.F(28, true), Ui.Text, Ui.S(66), Ui.S(20), Ui.S(110), Ui.S(38), 0);
-            for (int i = 0; i < Items.Length; i++)
+            for (int n = 0; n < Order.Length; n++)
             {
-                float y = Top0 + i * Row; bool on = i == Index; if (on || i == hover) Ui.Fill(g, on ? Ui.Raised : Ui.Panel, new RectangleF(Ui.S(10), y, Width - Ui.S(22), Row - Ui.S(4)), Ui.S(5));
+                int i = Order[n]; float y = Top0 + n * Row; bool on = i == Index; if (on || i == hover) Ui.Fill(g, on ? Ui.Raised : Ui.Panel, new RectangleF(Ui.S(10), y, Width - Ui.S(22), Row - Ui.S(4)), Ui.S(5));
                 if (on) using (var b = new SolidBrush(Ui.Hot)) g.FillEllipse(b, Ui.S(22), y + Row / 2f - Ui.S(5), Ui.S(6), Ui.S(6));
                 Ui.T(g, Items[i], Ui.F(16, on), on ? Ui.Text : Ui.Dim, Ui.S(38), y, Width - Ui.S(50), Row - Ui.S(4), 0);
             }
-            if (Focused) Ui.Stroke(g, Ui.Dim, new RectangleF(Ui.S(10), Top0 + Index * Row, Width - Ui.S(22), Row - Ui.S(4)), Ui.S(5), 1.5f * Ui.K);
+            if (Focused) Ui.Stroke(g, Ui.Dim, new RectangleF(Ui.S(10), Top0 + Array.IndexOf(Order, Index) * Row, Width - Ui.S(22), Row - Ui.S(4)), Ui.S(5), 1.5f * Ui.K);
         }
     }
 
@@ -277,27 +278,27 @@ end.Enabled = false; Say("Ending " + g.Title + "...", false);
     class MainForm : Form
     {
         readonly Config cfg = Config.Load(); readonly Rules rules; readonly Sampler sampler; readonly History hist = new History(); readonly bool startHidden; bool quitting; Snapshot snap;
-        readonly Nav nav = new Nav(); readonly Hud hud = new Hud(); readonly OrbitView orbit = new OrbitView(); readonly Inspector insp = new Inspector(); readonly HardwareView hw = new HardwareView();
+        readonly Nav nav = new Nav(); readonly Hud hud = new Hud(); readonly OrbitView orbit = new OrbitView(); readonly Inspector insp = new Inspector(); readonly HardwareView hw = new HardwareView(); readonly FilesView files = new FilesView();
         readonly Segments metric = new Segments("RAM", "VRAM", "CPU", "GPU", "Internet"), scope = new Segments("My apps", "Everything"); readonly Grid apps = new Grid(), start = new Grid(), serv = new Grid(), ruleGrid = new Grid();
         readonly TextBox find = new TextBox(), findServ = new TextBox(); readonly Btn run = new Btn("Run a command"); readonly NotifyIcon tray = new NotifyIcon();
         readonly Btn stOn = new Btn("Turn off"), stDel = new Btn("Remove"), svStart = new Btn("Start"), svStop = new Btn("Stop"), svRe = new Btn("Restart"), ruClear = new Btn("Clear limits"), upd = new Btn("Check for updates"); readonly List<Toggle> toggles = new List<Toggle>(); readonly HotkeyBox hot = new HotkeyBox(); string hotProblem;
         string status = ""; bool statusBad; DateTime statusAt; string selected; List<ServiceItem> services = new List<ServiceItem>(); bool polling, servBusy;
-        static readonly string[] Pages = { "Orbit", "Apps", "Hardware", "Startup", "Services", "Rules", "Settings" };
+        static readonly string[] Pages = { "Orbit", "Apps", "Hardware", "Startup", "Services", "Rules", "Settings", "Files" };
 
         public MainForm(bool hidden)
         {
             startHidden = hidden; rules = new Rules(cfg); sampler = new Sampler(); sampler.Rules = rules; rules.Watch(); Text = "Void"; BackColor = Ui.Deep; ForeColor = Ui.Text; DoubleBuffered = true; ResizeRedraw = true; AutoScaleMode = AutoScaleMode.None; KeyPreview = true;
             try { Icon = Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location); } catch { }
             Rectangle wa = Screen.PrimaryScreen.WorkingArea; Size = new Size(Math.Min(wa.Width, Ui.S(1360)), Math.Min(wa.Height, Ui.S(850))); MinimumSize = new Size(Math.Min(wa.Width, Ui.S(1060)), Math.Min(wa.Height, Ui.S(660))); StartPosition = FormStartPosition.CenterScreen;
-            nav.Items = Pages; nav.Changed += () => Page(); hud.H = hist; hw.H = hist; hud.Picked = i => { if (nav.Index != 0) nav.Go(0); metric.Index = new[] { 2, 0, 3, 1, 4 }[i]; Metric(); };
+            nav.Items = Pages; nav.Order = new[] { 0, 1, 7, 2, 3, 4, 5, 6 }; nav.Changed += () => Page(); hud.H = hist; hw.H = hist; hud.Picked = i => { if (nav.Index != 0) nav.Go(0); metric.Index = new[] { 2, 0, 3, 1, 4 }[i]; Metric(); };
             metric.Accent = Ui.Hot; metric.Changed += Metric; scope.Changed += FillApps; metric.AccessibleName = "Size by";
             insp.Rules = rules; insp.Say = Say; insp.Refresh = () => { sampler.Refresh(); FillRules(); }; insp.Ended = n => orbit.Drop(n); orbit.Picked += Pick;
-            BuildGrids(); BuildSettings();
+            BuildGrids(); BuildSettings(); files.Say = Say;
             foreach (TextBox t in new[] { find, findServ }) { t.BackColor = Ui.Raised; t.ForeColor = Ui.Text; t.BorderStyle = BorderStyle.FixedSingle; t.Font = Ui.F(16); }
             Hint(find, "Search apps"); Hint(findServ, "Search services"); find.AccessibleName = "Search apps"; findServ.AccessibleName = "Search services"; find.TextChanged += (o, e) => FillApps(); findServ.TextChanged += (o, e) => FillServices();
             run.Click += (o, e) => RunCommand(); upd.Click += (o, e) => CheckUpdate(); stOn.Click += (o, e) => StartupToggle(); stDel.Click += (o, e) => StartupRemove(); svStart.Click += (o, e) => Service(false, true); svStop.Click += (o, e) => Service(true, false); svRe.Click += (o, e) => Service(true, true);
             ruClear.Click += (o, e) => { var r = ruleGrid.Selected as AppRule; if (r == null) return; var n = new AppRule(); n.Exe = r.Exe; n.Title = r.Title; n.Path = r.Path; ruClear.Enabled = false; Inspector.Save(rules, n, this, (s, b) => { Say(s, b); FillRules(); }, b => { }); insp.Show(null); sampler.Refresh(); };
-            Controls.AddRange(new Control[] { nav, hud, metric, orbit, scope, find, apps, insp, hw, start, stOn, stDel, serv, findServ, svStart, svStop, svRe, ruleGrid, ruClear, run, upd, hot }); foreach (Toggle t in toggles) Controls.Add(t);
+            Controls.AddRange(new Control[] { nav, hud, metric, orbit, scope, find, apps, insp, hw, start, stOn, stDel, serv, findServ, svStart, svStop, svRe, ruleGrid, ruClear, run, upd, hot, files }); foreach (Toggle t in toggles) Controls.Add(t);
             tray.Icon = Icon; tray.Text = "Void"; var cm = new ContextMenuStrip(); cm.Items.Add("Open Void", null, (o, e) => Reveal()); cm.Items.Add("Quit", null, (o, e) => { quitting = true; Close(); }); tray.ContextMenuStrip = cm; tray.DoubleClick += (o, e) => Reveal(); tray.Visible = cfg.CloseToTray || hidden;
             sampler.Updated += s => { try { if (IsHandleCreated && !IsDisposed) BeginInvoke((Action)(() => OnSample(s))); } catch { } };
             var warm = new Thread(() => { Hardware.Load(); }); warm.IsBackground = true; warm.SetApartmentState(ApartmentState.STA); warm.Start();
@@ -324,7 +325,7 @@ end.Enabled = false; Say("Ending " + g.Title + "...", false);
         protected override void OnDeactivate(EventArgs e) { base.OnDeactivate(e); Motion(); }
         // The orbit only moves while you're looking at it, so Void stays light when a game is in front.
         void Motion() { sampler.Idle = !Visible || WindowState == FormWindowState.Minimized; orbit.Animate(nav.Index == 0 && Visible && WindowState != FormWindowState.Minimized && ActiveForm != null); }
-        protected override void OnFormClosing(FormClosingEventArgs e) { if (cfg.CloseToTray && !quitting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); tray.Visible = true; Motion(); return; } tray.Visible = false; sampler.Stop(); rules.Release(); base.OnFormClosing(e); }
+        protected override void OnFormClosing(FormClosingEventArgs e) { if (cfg.CloseToTray && !quitting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); tray.Visible = true; Motion(); return; } tray.Visible = false; files.Halt(); sampler.Stop(); rules.Release(); base.OnFormClosing(e); }
 
         public void Say(string s, bool bad) { status = s; statusBad = bad; statusAt = DateTime.Now; Invalidate(); }
         void Pick(string name) { selected = name; apps.SelectedKey = name; orbit.SelectedKey = name; insp.Show(snap == null ? null : snap.Apps.Find(g => g.Name == name)); apps.Invalidate(); orbit.Invalidate(); }
@@ -430,14 +431,14 @@ end.Enabled = false; Say("Ending " + g.Title + "...", false);
         }
         protected override void OnKeyDown(KeyEventArgs e)
         {
-            if (e.Control && e.KeyCode == Keys.F) { nav.Go(1); find.Focus(); e.Handled = true; } else if (e.KeyCode == Keys.Delete && nav.Index < 2 && !(ActiveControl is TextBox)) { insp.End(); e.Handled = true; } else if (e.Control && e.KeyCode >= Keys.D1 && e.KeyCode <= Keys.D7) { nav.Go(e.KeyCode - Keys.D1); e.Handled = true; }
+            if (e.Control && e.KeyCode == Keys.F) { nav.Go(1); find.Focus(); e.Handled = true; } else if (e.KeyCode == Keys.F5 && nav.Index == 7) { files.Rescan(); e.Handled = true; } else if (e.KeyCode == Keys.Delete && nav.Index == 7) { files.DeleteSelected(); e.Handled = true; } else if (e.KeyCode == Keys.Delete && nav.Index < 2 && !(ActiveControl is TextBox)) { insp.End(); e.Handled = true; } else if (e.Control && e.KeyCode >= Keys.D1 && e.KeyCode <= Keys.D8) { nav.Spot(e.KeyCode - Keys.D1); e.Handled = true; }
             base.OnKeyDown(e);
         }
 
         void Page()
         {
-            int p = nav.Index; SuspendLayout(); Do(p == 0, orbit, metric); Do(p == 1, apps, scope, find); Do(p < 2, insp); Do(p == 2, hw); Do(p == 3, start, stOn, stDel); Do(p == 4, serv, findServ, svStart, svStop, svRe); Do(p == 5, ruleGrid, ruClear); Do(p == 6, upd, hot); foreach (Toggle t in toggles) t.Visible = p == 6; ResumeLayout(); Place(); Motion(); Invalidate();
-            if (p == 1) FillApps(); if (p == 2) PollHardware(); if (p == 3) FillStartup(); if (p == 4) LoadServices(); if (p == 5) FillRules(); if (snap != null && p == 0) Metric();
+            int p = nav.Index; SuspendLayout(); Do(p == 0, orbit, metric); Do(p == 1, apps, scope, find); Do(p < 2, insp); Do(p == 2, hw); Do(p == 3, start, stOn, stDel); Do(p == 4, serv, findServ, svStart, svStop, svRe); Do(p == 5, ruleGrid, ruClear); Do(p == 6, upd, hot); Do(p == 7, files); foreach (Toggle t in toggles) t.Visible = p == 6; ResumeLayout(); Place(); Motion(); Invalidate();
+            if (p == 1) FillApps(); if (p == 2) PollHardware(); if (p == 3) FillStartup(); if (p == 4) LoadServices(); if (p == 5) FillRules(); if (p == 7) files.Open(); if (snap != null && p == 0) Metric();
         }
         static void Do(bool v, params Control[] cs) { foreach (Control c in cs) c.Visible = v; }
         protected override void OnResize(EventArgs e) { base.OnResize(e); Place(); Motion(); }
@@ -447,7 +448,7 @@ end.Enabled = false; Say("Ending " + g.Title + "...", false);
             if (nav.Items == null || ClientSize.Height < 50) return; int W = ClientSize.Width, H = ClientSize.Height, x = X0, foot = Ui.S(30), hh = Ui.S(74), iw = Ui.S(316), y = hh + Ui.S(12), b = H - foot, r = W - Ui.S(20);
             nav.SetBounds(0, 0, x, H - Ui.S(62)); run.SetBounds(Ui.S(10), H - Ui.S(52), x - Ui.S(22), Ui.S(34)); hud.SetBounds(x, 0, W - x, hh); insp.SetBounds(W - iw, hh, iw, H - hh);
             int cw = W - iw - x; orbit.SetBounds(x, hh, cw, b - hh); metric.SetBounds(x + Ui.S(16), y + Ui.S(4), Ui.S(370), Ui.S(32)); metric.BringToFront();
-            find.SetBounds(x + Ui.S(12), y + Ui.S(3), Ui.S(230), Ui.S(30)); scope.SetBounds(W - iw - Ui.S(222), y, Ui.S(206), Ui.S(32)); int t = y + Ui.S(42); apps.SetBounds(x + Ui.S(2), t, cw - Ui.S(10), b - t); hw.SetBounds(x + Ui.S(16), hh + Ui.S(6), W - x - Ui.S(24), b - hh - Ui.S(6));
+            find.SetBounds(x + Ui.S(12), y + Ui.S(3), Ui.S(230), Ui.S(30)); scope.SetBounds(W - iw - Ui.S(222), y, Ui.S(206), Ui.S(32)); int t = y + Ui.S(42); apps.SetBounds(x + Ui.S(2), t, cw - Ui.S(10), b - t); files.SetBounds(x + Ui.S(16), hh + Ui.S(10), W - x - Ui.S(32), b - hh - Ui.S(10)); hw.SetBounds(x + Ui.S(16), hh + Ui.S(6), W - x - Ui.S(24), b - hh - Ui.S(6));
             int lt = y + Ui.S(66), bw = Ui.S(112); start.SetBounds(x + Ui.S(6), lt, W - x - Ui.S(14), b - lt); stDel.SetBounds(r - bw, y + Ui.S(8), bw, Ui.S(36)); stOn.SetBounds(r - 2 * bw - Ui.S(8), y + Ui.S(8), bw, Ui.S(36));
             serv.SetBounds(x + Ui.S(6), lt, W - x - Ui.S(14), b - lt); svRe.SetBounds(r - bw, y + Ui.S(8), bw, Ui.S(36)); svStop.SetBounds(r - 2 * bw - Ui.S(8), y + Ui.S(8), bw, Ui.S(36)); svStart.SetBounds(r - 3 * bw - Ui.S(16), y + Ui.S(8), bw, Ui.S(36)); findServ.SetBounds(r - 3 * bw - Ui.S(250), y + Ui.S(11), Ui.S(218), Ui.S(30));
             ruleGrid.SetBounds(x + Ui.S(6), lt, W - x - Ui.S(14), b - lt); ruClear.SetBounds(r - Ui.S(130), y + Ui.S(8), Ui.S(130), Ui.S(36)); int ty = y + Ui.S(48); hot.SetBounds(x + Ui.S(16), ty, Ui.S(190), Ui.S(36)); ty += Ui.S(58); foreach (Toggle g in toggles) { g.SetBounds(x + Ui.S(16), ty, W - x - Ui.S(40), Ui.S(70)); ty += Ui.S(80); } upd.SetBounds(x + Ui.S(16), ty + Ui.S(6), Ui.S(170), Ui.S(36));
@@ -455,7 +456,7 @@ end.Enabled = false; Say("Ending " + g.Title + "...", false);
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics; Ui.Q(g); int p = nav.Index, x = X0 + Ui.S(16), y = Ui.S(74 + 12);
-            string[] heads = { null, null, null, "Startup apps", "Services", "Saved limits", "Settings" }, notes = { null, null, null, "What launches when you sign in.", "Background parts of Windows and apps.", "Applied each time the app opens. Double-click one to change it.", null };
+            string[] heads = { null, null, null, "Startup apps", "Services", "Saved limits", "Settings", null }, notes = { null, null, null, "What launches when you sign in.", "Background parts of Windows and apps.", "Applied each time the app opens. Double-click one to change it.", null, null };
             if (heads[p] != null) { Ui.T(g, heads[p], Ui.F(24, true), Ui.Text, x, y, Ui.S(420), Ui.S(32), 0); if (notes[p] != null) Ui.T(g, notes[p], Ui.F(14), Ui.Dim, x, y + Ui.S(32), Ui.S(p == 4 ? 330 : 520), Ui.S(20), 0); }
             if (p == 6) { Ui.T(g, "Shortcut", Ui.F(16, true), Ui.Text, hot.Right + Ui.S(16), hot.Top - Ui.S(2), Ui.S(300), Ui.S(20), 0); Ui.T(g, "Opens and closes Void, even from inside a game. Click the box to change it. Void has to be running.", Ui.F(13.5), Ui.Dim, hot.Right + Ui.S(16), hot.Top + Ui.S(18), ClientSize.Width - hot.Right - Ui.S(30), Ui.S(20), 0); }
             if (p == 6) Ui.T(g, "You have version " + Updater.Current.ToString(3) + ".", Ui.F(14), Ui.Dim, upd.Right + Ui.S(14), upd.Top, Ui.S(300), upd.Height, 0);
