@@ -19,7 +19,7 @@ At 70 191; Start-Sleep 1; Shot 'files-empty'; At ($c.Ri - 86) 181
 $t = 0; do { Start-Sleep 10; $t += 10; $p.Refresh(); $a = $p.TotalProcessorTime.TotalSeconds; Start-Sleep 5; $p.Refresh(); $busy = $p.TotalProcessorTime.TotalSeconds - $a } while ($busy -gt 1.2 -and $t -lt 420)
 Twice 300 304; Shot 'files'; At 233 225
 $n = @([IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -in 'Fixed', 'Removable' -and $_.IsReady }).Count
-Twice 300 (304 + 36 * ($n - 1)); At 300 304; Start-Sleep 1; At ($c.Ri - 101) 225; Start-Sleep 1; Shot 'files-ask'
+$w0 = $c.Ri - 216; $cw = [Math]::Min(300, ($w0 - 10 * ($n - 1)) / $n); At ([int](200 + ($n - 1) * ($cw + 10) + $cw / 2)) 117; Start-Sleep 2; At 300 304; Start-Sleep 1; At ($c.Ri - 101) 225; Start-Sleep 1; Shot 'files-ask'
 $d = [M]::GetForegroundWindow(); $w = New-Object M+R; [void][M]::GetClientRect($d, [ref]$w); $q = New-Object M+P; [void][M]::ClientToScreen($d, [ref]$q); $asked = $d -ne $h -and $w.Ri -lt 700
 if ($asked) { [M]::Click($q.X + $w.Ri - 99, $q.Y + $w.B - 42) }
 Start-Sleep 8; Shot 'files-done'
