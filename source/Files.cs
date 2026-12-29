@@ -63,6 +63,8 @@ namespace VoidApp
         public readonly List<Node> Drives = new List<Node>(); public volatile bool Stop; public bool Done; public long Files, Bytes, Denied, Target; int pending;
         readonly ConcurrentStack<Node> work = new ConcurrentStack<Node>(); public readonly Stopwatch Time = Stopwatch.StartNew();
         public const long Small = 1 << 20;
+        // Launcher marks noticed along the way, for finding ghosts afterwards.
+        public readonly ConcurrentBag<Node> SteamApps = new ConcurrentBag<Node>(), EpicMarks = new ConcurrentBag<Node>(), Gog = new ConcurrentBag<Node>(), Ubi = new ConcurrentBag<Node>();
 
         public DiskScan(IEnumerable<string> roots)
         {
@@ -93,8 +95,9 @@ namespace VoidApp
             foreach (Disk.FindData d in Disk.Read(path, out err))
             {
                 bool link = Disk.IsLink(d.Attr, d.Tag);
-                if ((d.Attr & Disk.DIR) != 0) { var k = new Node(); k.Name = d.Name; k.Parent = n; k.Dir = true; k.Link = link; kids.Add(k); if (!link) { Interlocked.Increment(ref pending); work.Push(k); } continue; }
+                if ((d.Attr & Disk.DIR) != 0) { var k = new Node(); k.Name = d.Name; k.Parent = n; k.Dir = true; k.Link = link; kids.Add(k); if (!link) { if (string.Equals(d.Name, "steamapps", StringComparison.OrdinalIgnoreCase)) SteamApps.Add(k); else if (string.Equals(d.Name, ".egstore", StringComparison.OrdinalIgnoreCase)) EpicMarks.Add(n); } if (!link) { Interlocked.Increment(ref pending); work.Push(k); } continue; }
                 long s = link ? 0 : (long)d.SizeHi << 32 | d.SizeLo; count++;
+                if (d.Name.EndsWith(".info", StringComparison.OrdinalIgnoreCase) && d.Name.StartsWith("goggame-", StringComparison.OrdinalIgnoreCase)) Gog.Add(n); else if (string.Equals(d.Name, "uplay_install.manifest", StringComparison.OrdinalIgnoreCase)) Ubi.Add(n);
                 if ((d.Attr & 0x401000) != 0) s = 0; // lives in the cloud, takes no room here
                 else if ((d.Attr & 0xA00) != 0 && s > 0) { uint hi, lo = Disk.GetCompressedFileSizeW(Disk.L(System.IO.Path.Combine(path, d.Name)), out hi); if (lo != 0xFFFFFFFF || Marshal.GetLastWin32Error() == 0) s = (long)hi << 32 | lo; }
                 size += s;

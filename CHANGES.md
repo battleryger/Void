@@ -1,4 +1,3 @@
-- New Files page: scans every drive and shows what takes up space, as folders, a heat map, or your biggest files.
-- Delete closes whatever is using a file or folder first, so it no longer fails because something is open. Choose the Recycle Bin or delete for good.
-- Installed apps: close and uninstall in one go.
-- Windows, system files and whole personal folders are protected and can't be deleted from Void.
+- New Ghost files tab in Files: finds games and apps that are gone from their launcher but still take up space.
+- Spots old copies of games you now run from another drive, leftovers Steam, Epic, GOG and Ubisoft no longer list, and Program Files folders nothing points to.
+- Says why each one is a ghost and how sure it is before you delete anything.
